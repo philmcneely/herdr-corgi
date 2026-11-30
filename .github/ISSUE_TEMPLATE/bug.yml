@@ -1,0 +1,32 @@
+name: Bug
+description: Something in the mod doesn't work as described.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open …
+        2. Click …
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or error
+      description: A screenshot of the app, or the text of a `<name>.error` file. Remove anything private first.
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      placeholder: herdr-app 0.1.16, mod 0.14.0, macOS 15
+    validations:
+      required: true
