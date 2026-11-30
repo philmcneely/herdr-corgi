@@ -134,6 +134,36 @@ root (row)
   state folder). Without it, no notification and no error.
 - pr-review needs `gh` logged in for its PR list; without it the panel's Setup page says what is missing.
 
+## Behavior to preserve
+
+These must still work after any change. Other mods, the README and people's setups depend on them.
+
+- Each mod works alone, and removing any one leaves the others working.
+- The mods find each other only through shared state, with the key names, shapes and rules in CONVENTIONS.md.
+- ⌘⇧P opens Go to, ⌘⌥⇧P opens Herdr's palette, ⌘⇧M dictates, and ⌘⇧B hides the PR column in this layout.
+- `ctrl-shift-l` returns to the person's own layout, unchanged.
+- The folders in `mods/` are copies of each mod's release made by `./corgi.py bundle`, never edited here.
+- `corgi.py` keeps its commands and flags (`enable`, `disable`, `update`, `rollback`, `status`, `diff`, `resolve`,
+  `sync`, `dev`, `save`, `release`, `bundle`, `config`, `doctor`), because the README and the update notice use them.
+- `corgi.py status --json` keeps its shape (`mods.<name>` with `version`, `latest`, `next`, `changelog` and `error`,
+  plus `updates` and `pending`), because the `corgi` mod reads it.
+- Nothing updates by itself, and an update shows the changelog before it applies.
+- An update that fails `herdr-app check` puts that mod back on its previous files.
+- A file only the person changed is kept, a file only the release changed is replaced, and a merge conflict leaves
+  the whole mod on its old version.
+- A release is offered only once it is `min-release-age` days old (3 by default), unless early updates are on or the
+  person names the version and confirms.
+- corgi refuses an update whose `requires` in `corgi.json` isn't met, and a partner mod that isn't installed never
+  blocks one.
+- `enable` never rebinds a key that is already taken, and with `--all` it leaves `keys.json` alone unless
+  `--keys=merge` is given.
+- `corgi.lock` in the Herdr home and `config.json` and `installed.json` in corgi's state folder (`$CORGI_HOME`, else
+  `~/.local/share/corgi`) keep their fields, so `sync` restores a setup and the `corgi` mod finds the clone.
+- The update notice checks at most once a day, posts one notification per new set of updates, and never notifies
+  for a waiting release or a failed check.
+- The popup lists the `corgi.items.<provider>` rows of every provider in `corgi.providers`, and a click runs the
+  row's commands and closes the popup.
+
 ## Done when
 
 - `herdr-app check` passes for each of `mods/goto`, `mods/pr-review`, `mods/chatbar`, `mods/timetrack`,

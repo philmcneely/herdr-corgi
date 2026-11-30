@@ -8,6 +8,8 @@ This file is the same in every Corgi repo. It is for coding agents and for peopl
 Read `~/.config/herdr-app/AGENTS.md`. Herdr writes it on every start, and it is the reference for layouts, mods,
 `herdr-app do`, `herdr-app check` and `herdr-app shot`. Then read `RECIPE.md` in this repo, especially "Watch out".
 
+Before you change anything, read "Behavior to preserve" in `RECIPE.md`: everything listed there must still work afterwards.
+
 ## Never work in the person's own Herdr
 
 Test in a second window with its own home and its own core:
