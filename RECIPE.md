@@ -1,6 +1,6 @@
 # Corgi
 
-One Herdr window for coding agents, with pull request review the way you'd want it: the change as layers ordered by risk, an architecture map, a security blast radius, state diagrams and sample values in the diff, then GitHub-style comments. Find anything already open with ⌘⇧P, answer waiting agents from a chat bar, dictate, and track your work time. Each part is a mod that works alone; Corgi updates them safely and keeps your edits.
+One Herdr window for coding agents. Its pull request review shows the change as layers ordered by risk, an architecture map, a security blast radius, state diagrams and sample values in the diff, then GitHub-style comments. Find anything already open with ⌘⇧P, answer waiting agents from a chat bar, dictate, and track your work time. Each part is a mod that works alone; Corgi updates them and keeps your edits.
 
 ![Corgi](preview.png)
 
@@ -25,9 +25,9 @@ Left to right, in the theme's colors (it sets no theme of its own, so the person
   and the palette key.
 - **Floating over the tab**, 12 px from the bottom edge:
   - bottom right, the **chat bar**: one bubble per agent that waits on you and isn't on screen (its question, its
-    options as buttons, a reply field with a mic, Open terminal and Go to). Nothing while nobody waits.
+    options as buttons, a reply field with a mic, Open terminal and Go to). It draws nothing while no agent waits.
   - bottom center, **dictation**: a pill with a pulsing red dot and the time while recording, then
-    "Transcribing...". Nothing otherwise.
+    "Transcribing...". It draws nothing otherwise.
   - bottom left, the **update notice** block: it draws nothing; it posts a notification when new mod releases are
     out.
 - **Go to** is a popup, 620 x 408 px, 60 px below the top, opened with ⌘⇧P.

@@ -16,7 +16,7 @@ share. Each mod's own PROVIDERS.md has its keys and shapes:
 
 1. **Load order never matters.** A mod reads the keys it uses every time it renders (or on a short timer while it is
    open), and a provider writes its keys whether or not the mod that reads them is installed.
-2. **A missing partner never errors.** No key, no feature: the mod falls back to what it does alone and says
+2. **A missing partner never errors.** Without the key, the mod falls back to what it does alone and says
    nothing.
 3. **Shared state only.** A mod never reads another mod's files or imports its code. The one exception is what a
    PROVIDERS.md documents as a public entry point (timetrack's `track.py --facts` and its `status.json`).
@@ -88,7 +88,7 @@ setShared("goto.items.mymod", [{ id: "a1", title: "Reply to t9", run: [["pane.fo
 
 ## Describe UI as data
 
-What one mod shows inside another is data, not code: items, cards and rows with `title`, `subtitle`, `tag`,
+A mod describes what it shows inside another mod as data: items, cards and rows with `title`, `subtitle`, `tag`,
 `color`, `progress`, `context`, and actions as a list of app commands `[[command, args], ...]` run in order. The
 hub draws them in its own style. Colors are a theme color name (`"ansi4"`, `"accent"`) or `#hex`.
 
