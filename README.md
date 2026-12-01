@@ -45,9 +45,9 @@ keeps your edits.
 
 | | |
 |---|---|
-| <img src="docs/previews/pr-review.png" width="240" alt="PR review" /> | **[PR review](https://github.com/saefty/herdr-corgi-pr-review)**: a side panel with the branch's diff and a full-window review: layers by risk, an architecture impact map with infrastructure and schema changes, a security page with data paths and rights, timing and failure trees for dependencies, sample values in the diff, reviewer agents whose findings you send back to fix and verify, and comments posted as one GitHub review. |
-| <img src="docs/previews/goto.png" width="240" alt="Go to" /> | **[Go to](https://github.com/saefty/herdr-corgi-goto)**: a ⌘⇧P box that finds what is already open before it opens anything new: agents by a few words of their task, spaces, repos, PRs, URLs and Herdr's commands. |
-| <img src="docs/previews/chatbar.png" width="240" alt="Chat bar" /> | **[Chat bar](https://github.com/saefty/herdr-corgi-chatbar)**: one bubble per agent that waits on you. Read the question, press an option or type a reply, and stay where you are. |
+| <img src="docs/previews/pr-review.png" width="240" alt="PR review" /> | **[PR review](https://github.com/saefty/herdr-corgi-pr-review)**: a side panel with the branch's diff and a full-window review for GitHub and GitLab: layers by risk, an architecture impact map with infrastructure and schema changes, a security page with data paths and rights, sample values and changed words in the diff, J and K to step through files and V to mark one viewed, Viewed marks kept across pushes while a file's diff stays the same, failed CI logs you can send to the PR's agent, reviewer agents whose findings you send back to fix and verify, and comments posted as one review. |
+| <img src="docs/previews/goto.png" width="240" alt="Go to" /> | **[Go to](https://github.com/saefty/herdr-corgi-goto)**: a ⌘⇧P box that finds what is already open before it opens anything new: agents by a few words of their task, spaces, repos, PRs, URLs, the repo's files at a line and Herdr's commands. It also takes you back and forward through the tabs you jumped between. |
+| <img src="docs/previews/chatbar.png" width="240" alt="Chat bar" /> | **[Chat bar](https://github.com/saefty/herdr-corgi-chatbar)**: one bubble per agent that waits on you, with its question first. Press an option or type a reply and stay where you are, or press "Later" to fold the bubble into a line that reminds you that you owe the agent an answer. |
 | <img src="docs/screenshots/interplay-dictate.png" width="240" alt="Dictate" /> | **[Dictate](https://github.com/saefty/herdr-corgi-dictate)**: press a key, speak, press it again; the text is transcribed on your Mac and lands where your cursor is, never sent. macOS on Apple Silicon. |
 | <img src="docs/previews/worktrees.png" width="240" alt="Worktrees" /> | **[Worktrees](https://github.com/saefty/herdr-corgi-worktrees)**: which of your git checkouts hold work that exists only on this machine, and a repo's history as a drawn tree. Open it with `mod.open:worktrees` or dock it in a layout. |
 | <img src="docs/previews/resume.png" width="240" alt="Resume" /> | **[Resume](https://github.com/saefty/herdr-corgi-resume)**: after a reboot, a toast lists the Claude Code sessions that were cut off; tick the ones you want and each resumes in its terminal. Nothing resumes on its own. |
@@ -67,6 +67,11 @@ Each mod works on its own. Install more than one and they start helping each oth
   is open on it.
 - **Worktrees + PR review:** a branch that has a pull request carries its mark in the Worktrees panel, and a click
   on the mark opens that PR in the review panel.
+- **PR review + your agents:** a failed CI check opens its failed steps and log. "Send to agent…" hands the log to
+  the PR's agent through the usual preview, and nothing is sent before you confirm.
+- **Hide names in PR review, Go to and the chat bar:** one switch in Go to, shared as `names.hidden`, draws made-up
+  repo, branch, title and space names in all three while you share your screen. Clicks and search still use the real
+  ones.
 - **Separate setups, like work and personal:** one small mod of your own tells all of them which space belongs
   where. Go to switches before it jumps, the chat bar tags each agent, and the time tracker counts only work.
 
@@ -77,6 +82,12 @@ Each mod works on its own. Install more than one and they start helping each oth
 
 Remove a mod and the rest keep working. If you write mods yourself, [CONVENTIONS.md](CONVENTIONS.md) shows how to
 plug into the same places.
+
+## Works with Herdr Power Tools
+
+[Herdr Power Tools](https://github.com/stefanoginella/herdr-powertools) is a separate set of Herdr mods. When its File
+Editor is installed, PR review's "Open in" links and Go to's file results open the file at its line there. Its Hide
+Names switch sets the same `names.hidden` flag that PR review, Go to and the chat bar read.
 
 ## Let your agent install it
 
