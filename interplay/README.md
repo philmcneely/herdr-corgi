@@ -7,7 +7,7 @@ It runs locally only: it needs Herdr's window (`herdr-app check` and the window 
 ./interplay/setup.sh             # builds interplay/run (ignored by git)
 python3 interplay/run.py         # starts the demo window, installs the mods, checks, takes screenshots, stops
 python3 interplay/run.py --keep  # the same, but leaves the demo window open to look around
-python3 interplay/run.py --shots # only the checks that take the README's pictures: no fallback runs, no clipboard
+python3 interplay/run.py --shots # only the checks that take the pictures: no fallback runs, no clipboard
 python3 interplay/run.py --stop  # stops a kept or crashed demo and cleans up
 ```
 
@@ -60,5 +60,6 @@ screenshot does the same first.
    layouts. When corgi's enable adopts a leftover folder instead of
    installing (see the report), the check fails and the suite repairs the install so the next runs see all five.
 
-Results: the printed list, `run/report.json` and the exit code. The screenshots for the README land in
-`docs/screenshots/interplay-*.png` (see `publish()` in `run.py`); the full window shots stay in `run/shots`.
+Results: the printed list, `run/report.json` and the exit code. The cropped pictures land in
+`run/crops/interplay-*.png` (see `publish()` in `run.py`), the full window shots in `run/shots`. Both are ignored by
+git; the main README uses the mods' own pictures.

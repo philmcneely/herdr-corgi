@@ -1,29 +1,58 @@
-<p align="center"><img src="docs/brand/corgi-logo-256.png" width="96" alt="Corgi" /></p>
+<p align="center"><img src="docs/screenshots/hero.webp" width="100%" alt="Corgi: PR review's architecture map in front of two chat bubbles from agents that wait for an answer" /></p>
 
-<h3 align="center">Review agent-written pull requests by their architecture, locally in Herdr</h3>
+Corgi is the set of mods I use to work with coding agents in [Herdr](https://herdr.dev), a desktop app for
+terminals and agents.
 
-<p align="center">Corgi's PR review <b>walks you through a pull request by its structure</b>, not line by line. It runs in <a href="https://herdr.dev">Herdr</a>, a desktop app for terminals and coding agents.</p>
+Agents write a lot of my code now, and reading each of their pull requests line by line doesn't scale. Robert C.
+Martin reviews the code his agents write by its structure, and I wanted the same for pull requests. Corgi's PR review starts
+with a map of what the change does to the architecture, then the change in layers by risk, then security and
+resilience, and it hands what you find back to the agent that wrote the code. The other mods keep the rest of the
+window calm: they answer agents that wait on you, find what is already open, show work you haven't pushed, take
+dictation, resume sessions after a reboot and count your work time. Everything runs locally and is free, but the AI
+parts run through Claude Code, only when you click, and those runs cost money.
 
-<p align="center"><a href="https://github.com/saefty/herdr-corgi-pr-review"><img src="https://img.shields.io/badge/PR_review-e8590c?style=flat-square" alt="PR review" /></a> <a href="https://github.com/saefty/herdr-corgi-goto"><img src="https://img.shields.io/badge/Go_to-444d56?style=flat-square" alt="Go to" /></a> <a href="https://github.com/saefty/herdr-corgi-chatbar"><img src="https://img.shields.io/badge/Chat_bar-444d56?style=flat-square" alt="Chat bar" /></a> <a href="https://github.com/saefty/herdr-corgi-worktrees"><img src="https://img.shields.io/badge/Worktrees-444d56?style=flat-square" alt="Worktrees" /></a> <a href="https://github.com/saefty/herdr-corgi-dictate"><img src="https://img.shields.io/badge/Dictate-444d56?style=flat-square" alt="Dictate" /></a> <a href="https://github.com/saefty/herdr-corgi-resume"><img src="https://img.shields.io/badge/Resume-444d56?style=flat-square" alt="Resume" /></a> <a href="https://github.com/saefty/herdr-corgi-timetrack"><img src="https://img.shields.io/badge/Time_tracker-444d56?style=flat-square" alt="Time tracker" /></a></p>
+<sub>Every picture is the real app in a test window with invented repos, agents and names.</sub>
 
-<p align="center"><img src="https://github.com/saefty/herdr-corgi-pr-review/raw/main/docs/screenshots/walkthrough.gif" width="88%" alt="Open a PR, read the overview, the layers and the architecture impact, comment under a line, then Finish your review" /></p>
+## What you get
 
-<p align="center"><sub>✓&nbsp;Free,&nbsp;MIT&nbsp;licensed &nbsp; ✓&nbsp;Runs&nbsp;locally &nbsp; ✓&nbsp;herdr-app&nbsp;0.1.16+</sub></p>
+Each mod works on its own. Install all of them or only the ones you want.
 
-## How a review goes
+### Review
 
-1. **Check the shape.** A map of the components the change touches, before and after. A dependency that runs the
-   wrong way stands out before you read any code.
-2. **Read it layer by layer.** Grouped by intent, riskiest first, each layer with what to check and sample values in
-   the diff.
-3. **Check security and resilience.** Where credentials and personal data end up, which permissions grow, and what
-   breaks when a dependency is slow.
-4. **Hand it back.** Your comments go to the agent that wrote the code. Fix agents work in their own worktree, and
-   Verify checks each fix. A colleague's PR gets one GitHub review.
+<img src="https://github.com/saefty/herdr-corgi-pr-review/raw/main/docs/screenshots/hero.webp" width="100%" alt="PR review: the architecture impact map in front of the security page" />
 
-Map, walkthrough and reviewers run on Claude Code, and only when you click. Diff, comments and the views of callers,
-infrastructure and schema changes need no model. Details in the
-[PR review README](https://github.com/saefty/herdr-corgi-pr-review).
+- **[PR review](https://github.com/saefty/herdr-corgi-pr-review)**: the branch's diff in a side panel and a
+  full-window review for GitHub and GitLab, with the architecture map, layers by risk, security and resilience, and
+  comments that go back to the PR's agent or out as one review.
+
+### Agents
+
+<img src="https://github.com/saefty/herdr-corgi-chatbar/raw/main/docs/screenshots/hero.webp" width="100%" alt="Chat bar: two agents wait for an answer in bubbles over the terminal" />
+
+- **[Chat bar](https://github.com/saefty/herdr-corgi-chatbar)**: one bubble per agent that waits on you, with its
+  question first, so you answer without leaving your tab.
+- **[Resume](https://github.com/saefty/herdr-corgi-resume)**: after a reboot it lists the Claude Code sessions that
+  were cut off and resumes the ones you tick.
+- **[Dictate](https://github.com/saefty/herdr-corgi-dictate)**: press a key and speak; your Mac transcribes it and
+  the text lands where your cursor is.
+
+### Find and keep track
+
+<img src="https://github.com/saefty/herdr-corgi-goto/raw/main/docs/screenshots/hero.webp" width="100%" alt="Go to: the box lists open agents and spaces, and finds the agent that already works on a pasted PR link" />
+
+- **[Go to](https://github.com/saefty/herdr-corgi-goto)**: a ⌘⇧P box that finds the agent, space, repo, pull request
+  or file you already have open before it opens anything new.
+- **[Worktrees](https://github.com/saefty/herdr-corgi-worktrees)**: which git checkouts hold work that exists only on
+  this machine, and a repo's history as a drawn tree.
+- **[Time tracker](https://github.com/saefty/herdr-corgi-timetrack)**: a chip that counts today's work time while you
+  or your agents work, and writes each day to an Excel workbook.
+
+## Limits
+
+- It needs the Herdr desktop app, version 0.1.16 or newer.
+- PR review's map, walkthrough and reviewer agents need Claude Code, and each run costs money. The diff, comments and
+  the views of callers, infrastructure and schema changes need no model.
+- I made it for how I work, so some parts are rough. Dictate runs only on a Mac with Apple Silicon.
 
 ## Install in three steps
 
@@ -37,21 +66,6 @@ infrastructure and schema changes need no model. Details in the
 
 `enable` asks before it adds shortcuts to your `keys.json`. With `--all` it never touches `keys.json` unless you add
 `--keys=merge`; otherwise it prints the shortcuts for you to add by hand. A key you already use is never rebound.
-
-## What's inside
-
-The other mods cover the rest of the window. Each works alone and plugs into the others. Corgi updates them and
-keeps your edits.
-
-| | |
-|---|---|
-| <img src="docs/previews/pr-review.png" width="240" alt="PR review" /> | **[PR review](https://github.com/saefty/herdr-corgi-pr-review)**: a side panel with the branch's diff and a full-window review for GitHub and GitLab: layers by risk, an architecture impact map with infrastructure and schema changes, a security page with data paths and rights, sample values and changed words in the diff, J and K to step through files and V to mark one viewed, Viewed marks kept across pushes while a file's diff stays the same, failed CI logs you can send to the PR's agent, reviewer agents whose findings you send back to fix and verify, and comments posted as one review. |
-| <img src="docs/previews/goto.png" width="240" alt="Go to" /> | **[Go to](https://github.com/saefty/herdr-corgi-goto)**: a ⌘⇧P box that finds what is already open before it opens anything new: agents by a few words of their task, spaces, repos, PRs, URLs, the repo's files at a line and Herdr's commands. It also takes you back and forward through the tabs you jumped between. |
-| <img src="docs/previews/chatbar.png" width="240" alt="Chat bar" /> | **[Chat bar](https://github.com/saefty/herdr-corgi-chatbar)**: one bubble per agent that waits on you, with its question first. Press an option or type a reply and stay where you are, or press "Later" to fold the bubble into a line that reminds you that you owe the agent an answer. |
-| <img src="docs/screenshots/interplay-dictate.png" width="240" alt="Dictate" /> | **[Dictate](https://github.com/saefty/herdr-corgi-dictate)**: press a key, speak, press it again; the text is transcribed on your Mac and lands where your cursor is, never sent. macOS on Apple Silicon. |
-| <img src="docs/previews/worktrees.png" width="240" alt="Worktrees" /> | **[Worktrees](https://github.com/saefty/herdr-corgi-worktrees)**: which of your git checkouts hold work that exists only on this machine, and a repo's history as a drawn tree. Open it with `mod.open:worktrees` or dock it in a layout. |
-| <img src="docs/previews/resume.png" width="240" alt="Resume" /> | **[Resume](https://github.com/saefty/herdr-corgi-resume)**: after a reboot, a toast lists the Claude Code sessions that were cut off; tick the ones you want and each resumes in its terminal. Nothing resumes on its own. |
-| <img src="docs/previews/timetrack.png" width="240" alt="Time tracker" /> | **[Time tracker](https://github.com/saefty/herdr-corgi-timetrack)**: a chip that counts today's work time while you or your agents work, and writes every day to an Excel workbook. |
 
 ## Better together
 
@@ -74,11 +88,6 @@ Each mod works on its own. Install more than one and they start helping each oth
   ones.
 - **Separate setups, like work and personal:** one small mod of your own tells all of them which space belongs
   where. Go to switches before it jumps, the chat bar tags each agent, and the time tracker counts only work.
-
-| | | |
-|---|---|---|
-| <img src="docs/screenshots/interplay-goto-review-pr.png" width="260" alt="Go to offers Review PR for a pasted PR link" /> | <img src="docs/screenshots/interplay-goto-reply.png" width="260" alt="Go to lists an agent that waits on you" /> | <img src="docs/screenshots/interplay-discuss.png" width="260" alt="Discuss in chat opens the agent's bubble from a finding" /> |
-| <img src="docs/screenshots/interplay-goto-worktrees.png" width="260" alt="Go to lists a checkout with commits that are only on this machine" /> | <img src="docs/screenshots/interplay-worktrees.png" width="260" alt="The Worktrees panel marks a branch with its pull request" /> | <img src="docs/screenshots/interplay-dictate.png" width="260" alt="A mic in the chat bubble" /> |
 
 Remove a mod and the rest keep working. If you write mods yourself, [CONVENTIONS.md](CONVENTIONS.md) shows how to
 plug into the same places.
@@ -175,6 +184,11 @@ fails corgi stops and prints the rest, with the pull request's link.
 `./corgi.py sync` installs everything in your `corgi.lock`, which is how you restore a setup on a new machine.
 Each repo's CI runs its tests and a leak check on every push; `herdr-app check` needs Herdr's window, so it runs
 on your machine before every release.
+
+## Thanks
+
+Several ideas came from [Herdr Power Tools](https://github.com/stefanoginella/herdr-powertools). Filipe Estacio
+added GitLab support and more to PR review.
 
 ## License
 
