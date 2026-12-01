@@ -4,7 +4,7 @@ missing mod. Run interplay/setup.sh first.
 
     python3 interplay/run.py            setup's demo: start, install, check, screenshots, stop
     python3 interplay/run.py --keep     the same, but leave the demo window open to look around
-    python3 interplay/run.py --shots    only the checks that take the README's pictures (no fallback runs)
+    python3 interplay/run.py --shots    only the checks that take the pictures (no fallback runs)
     python3 interplay/run.py --stop     stop a kept (or crashed) demo and clean up
 
 The demo window has its own Herdr home (run/app), its own herdr-core (HC_SESSION corgi-demo, socket
@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 RUN, USER, APP = HERE / "run", HERE / "run" / "user", HERE / "run" / "app"
 CORE = Path("/tmp/corgi-demo")
-SHOTS = ROOT / "docs" / "screenshots"
+SHOTS = RUN / "crops"
 HERDR = os.environ.get("HERDR_BIN", "/Applications/Herdr.app/Contents/MacOS/Herdr")
 SRC = Path(os.environ.get("CORGI_SRC") or ROOT.parent)
 MODS = ["goto", "pr-review", "chatbar", "timetrack", "dictate"]
@@ -186,7 +186,7 @@ def start():
 
 
 def stop():
-    """Quits the demo window, stops its core and the tracker, ends stray demo processes, removes the sockets."""
+    """Quits the demo window, stops its core (and with it the stand-in agents) and the tracker, removes the sockets."""
     env = demo_env()
     pumping(False)
     if (APP / "herdr-app.sock").exists():
@@ -201,9 +201,6 @@ def stop():
     sh([sys.executable, str(track), "--stop"], env={**env, "TIMETRACK_DATA": str(APP / "timetrack-data")}, check=False)
     voice = SRC / "herdr-corgi-dictate" / "mods" / "dictate" / "voice.py"
     sh([sys.executable, str(voice), "cancel"], check=False)
-    # Anything still running from the demo's folders (stand-in agents' shells, a stand-in ffmpeg, the worker).
-    sh(["pkill", "-f", str(RUN) + "/"], env=os.environ, check=False)
-    sh(["pkill", "-f", str(HERE / "fixtures")], env=os.environ, check=False)
     shutil.rmtree(CORE, ignore_errors=True)
     (APP / "herdr-app.sock").unlink(missing_ok=True)
     (RUN / "herdr.pid").unlink(missing_ok=True)
@@ -231,7 +228,7 @@ def shot(name):
 
 
 def publish(path, name, crop=None):
-    """A shot into docs/screenshots/interplay-<name>.png, cropped to w:h:x:y window pixels (2x)."""
+    """A shot into run/crops/interplay-<name>.png, cropped to w:h:x:y window pixels (2x)."""
     out = SHOTS / f"interplay-{name}.png"
     SHOTS.mkdir(parents=True, exist_ok=True)
     if crop:
@@ -541,7 +538,7 @@ def main(argv):
         shots["dictate-recording"], shots["dictate-draft"] = check_mic()
         shots["context"] = check_context()
         shots["overview"] = overview
-        # The README's pictures: crops are window pixels (2x) of the 1280 x 760 demo window.
+        # The pictures: crops are window pixels (2x) of the 1280 x 760 demo window.
         publish(shots["overview"], "overview")
         publish(shots["goto-review"], "goto-review-pr", "1340:440:620:100")
         publish(shots["goto-reply"], "goto-reply", "1340:440:620:100")
