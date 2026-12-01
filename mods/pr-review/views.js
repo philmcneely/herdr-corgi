@@ -1613,11 +1613,18 @@ export function spaceBranches(checkouts) {
   const by = new Map();
   for (const c of checkouts ?? []) {
     if (!c?.slug || !c.branch || c.branch === String(c.base ?? "").replace(/^origin\//, "")) continue;
-    const r = by.get(c.slug) ?? { slug: c.slug, branches: [], roots: {} };
+    const r = by.get(c.slug) ?? { slug: c.slug, ...(c.host ? { host: c.host, hostname: c.hostname } : {}), branches: [], roots: {} };
     if (!r.branches.includes(c.branch)) { r.branches.push(c.branch); r.roots[c.branch] = c.root; }
     by.set(c.slug, r);
   }
   return [...by.values()].map((r) => ({ ...r, branches: [...r.branches].sort() })).sort((a, b) => a.slug.localeCompare(b.slug));
+}
+// A space's PRs, one ask per repo: a repo whose host fails drops out, so one broken remote does not empty the list. It
+// fails only when every repo failed, with the first reason.
+export async function eachRepo(repos, ask) {
+  const got = await Promise.allSettled((repos ?? []).map(ask)), ok = got.filter((x) => x.status === "fulfilled");
+  if (got.length && !ok.length) throw got[0].reason;
+  return ok.flatMap((x) => x.value);
 }
 // One GraphQL query for one repo: the newest PRs of each of its branches (one gh call per repo, however many branches).
 const PR_NODE = "number title url state isDraft headRefName headRefOid baseRefName updatedAt mergedAt isCrossRepository author{login} reviewDecision additions deletions";

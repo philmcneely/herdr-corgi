@@ -74,3 +74,23 @@ export const GOTO_EVERY = 5000;
 export function publishDelay(lastAt, now, every = GOTO_EVERY) {
   return lastAt == null ? 0 : Math.max(0, lastAt + every - now);
 }
+
+// Shared "names.hidden" (a screen share): a made-up name per kind ("title", "space", "tag") and real string, always
+// the same one for the same string (trimmed, any case), so the bubble, its head and other mods agree. Pure: no map,
+// nothing stored. Only what is drawn changes; actions and comparisons keep the real values.
+const NAMES = {
+  title: [["Fix", "Refactor", "Add", "Speed up", "Clean up", "Test", "Document", "Split", "Rename", "Review"],
+    ["the search index", "the login redirect", "cart totals", "image uploads", "the export job", "the settings page",
+      "the queue worker", "date parsing", "error toasts", "the build cache", "the sidebar", "retry logic"]],
+  space: [["atlas", "orbit", "harbor", "maple", "cobalt", "juniper", "nimbus", "quartz", "willow", "ember", "delta", "pixel"],
+    ["", "-web", "-api", "-app", "-core", "-docs"]],
+  tag: [["Studio", "North", "Garden", "Summit", "Meadow", "Canyon", "River", "Lantern"]],
+};
+
+export function alias(kind, real) {
+  const s = String(real ?? "").trim().toLowerCase();
+  if (!s || !NAMES[kind]) return real;
+  let h = 2166136261; // FNV-1a over kind and string
+  for (const c of `${kind}:${s}`) h = Math.imul(h ^ c.codePointAt(0), 16777619) >>> 0;
+  return NAMES[kind].map((words, i) => words[(i ? Math.floor(h / 7919) : h) % words.length]).join(kind === "title" ? " " : "");
+}

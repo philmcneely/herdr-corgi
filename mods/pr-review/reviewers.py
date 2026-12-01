@@ -39,6 +39,14 @@ import resilience  # noqa: E402  (the resilience run's schema, prompt and checks
 import review  # noqa: E402  (the severity scale and the areas of a run's self-report)
 
 FEATURE = {"claude": "Claude code review", "security": "Security review", "codex": "Codex review", "resilience": "Resilience review"}
+
+
+def feature(kind):
+    """The ledger's name for a reviewer run (cost reports read it): the code reviewer is Claude's unless a harness runs
+    it (harness.command), then it is named after the work."""
+    return "Code review" if kind == "claude" and llm.harness() else FEATURE[kind]
+
+
 BUDGET = {"haiku": 0.5, "sonnet": 3.0, "opus": 8.0}
 TIMEOUT = 1500
 # What a reviewer may do: the analysis' rules (review.permissions: the checkout, read-only git, no network, no writes,
@@ -659,11 +667,11 @@ def scope(raw, kind):
 def from_text(text, req, meta):
     """A review written as text turned into findings by a cheap Haiku pass in the PR's context; its cost joins meta."""
     m = {}
-    answer = llm.claude(FEATURE[req["kind"]], "Turn this code review into findings. Keep its wording; do not add findings.\n\n"
+    answer = llm.claude(feature(req["kind"]), "Turn this code review into findings. Keep its wording; do not add findings.\n\n"
                         + text[-60000:] + ASK_PLAIN, context=req.get("context"), model="haiku", schema=PLAIN_FINDINGS, budget=0.3,
                         timeout=300, meta=m)
     if answer is None:
-        raise RuntimeError(f"{FEATURE[req['kind']]}: the review could not be turned into findings")
+        raise RuntimeError(f"{feature(req['kind'])}: the review could not be turned into findings")
     meta.update(cost=(meta.get("cost") or 0) + (m.get("cost") or 0), ms=(meta.get("ms") or 0) + (m.get("ms") or 0),
                 model_id=meta.get("model_id") or m.get("model_id"))
     return answer
@@ -707,7 +715,7 @@ def claude_review(req, command=None):
     allows them."""
     def ask(text, skills):
         meta = {}
-        answer = llm.claude(FEATURE[req["kind"]], text, context=req.get("context"), model=req["model"],
+        answer = llm.claude(feature(req["kind"]), text, context=req.get("context"), model=req["model"],
                             schema=findings_schema(req["kind"], req["worktree"]), budget=BUDGET[llm.tier(req["model"])], timeout=TIMEOUT, tools="Read,Grep,Glob,Agent,Bash",
                             cwd=req["worktree"], skills=skills, meta=meta,
                             extra=(*(("--effort", "high") if req["kind"] == "resilience" else ()), *permissions(req["worktree"])))  # resilience: many paths to follow
@@ -731,7 +739,7 @@ def claude_review(req, command=None):
         answer = from_text(prose, req, meta)
         meta["converted"] = True
     if not isinstance(answer, dict) or not isinstance(answer.get("findings"), list):
-        raise RuntimeError(f"{FEATURE[req['kind']]}: the reviewer ran but gave no findings answer ({str(meta.get('result') or '')[:120]})")
+        raise RuntimeError(f"{feature(req['kind'])}: the reviewer ran but gave no findings answer ({str(meta.get('result') or '')[:120]})")
     return answer, meta
 
 

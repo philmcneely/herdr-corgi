@@ -1205,3 +1205,73 @@ console.log("ok");
   assert.equal(sameCause(api, same), false, "the same effect sentence in two files is not one cause by itself");
   console.log("ok one effect near by is one finding");
 }
+
+// "Viewed" survives a push where the file's diff is the same (other line numbers and blob ids are the same diff),
+// and goes where the change is another one; marks saved before keys existed are kept.
+{
+  const a = { path: "a.js", lines: ["index 1..2 100644", "@@ -1,2 +1,2 @@ fn", "-x", "+y"] }, b = { path: "b.js", lines: ["@@ -1 +1 @@", "-p", "+q"] };
+  const moved = { path: "a.js", lines: ["index 1..2 100644", "@@ -9,2 +9,2 @@ fn", "-x", "+y"] }, changed = { path: "b.js", lines: ["@@ -1 +1 @@", "-p", "+r"] };
+  assert.equal(pr.fileKey(a), pr.fileKey(moved));
+  assert.notEqual(pr.fileKey(b), pr.fileKey(changed));
+  const keys = { "a.js": pr.fileKey(a), "b.js": pr.fileKey(b) };
+  assert.deepEqual(pr.keepViewed(["a.js", "b.js"], keys, [moved, changed]), { seen: ["a.js"], keys: { "a.js": pr.fileKey(a) } });
+  assert.deepEqual(pr.keepViewed(["a.js", "b.js"], null, [a, changed]).seen, ["a.js", "b.js"]); // an old save: kept, keyed now
+  assert.equal(pr.keepViewed(["a.js"], null, [a]).keys["a.js"], pr.fileKey(a));
+  assert.deepEqual(pr.keepViewed(["gone.js"], { "gone.js": "x" }, [a]), { seen: ["gone.js"], keys: { "gone.js": "x" } });
+}
+
+// V: the next file not viewed, after the one you are in, wrapping; none when all are viewed.
+{
+  const paths = ["a", "b", "c", "d"];
+  assert.equal(pr.nextUnviewed(paths, "b", new Set(["b", "c"])), "d");
+  assert.equal(pr.nextUnviewed(paths, "d", new Set(["d", "b"])), "a");
+  assert.equal(pr.nextUnviewed(paths, null, new Set(["a"])), "b");
+  assert.equal(pr.nextUnviewed(paths, "a", new Set(paths)), null);
+}
+
+// A failed check's log: the Actions run and job from its link, the failed steps and the end of the log, capped.
+{
+  assert.deepEqual(pr.actionsJob("https://github.com/acme/bookshelf/actions/runs/4242/job/9001"), { repo: "acme/bookshelf", run: "4242", job: "9001" });
+  assert.equal(pr.actionsJob("https://gitlab.com/g/p/-/pipelines/7"), null);
+  const out = ["test\tRun npm test\t2026-03-09T16:31:00.1234567Z > jest", "lint\tRun eslint\t2026-03-09T16:31:01Z error x", "test\tRun npm test\t2026-03-09T16:31:02Z FAIL reminders.test.ts", ""].join("\n");
+  assert.deepEqual(pr.failedLog(out, "test"), { steps: ["Run npm test"], text: "> jest\nFAIL reminders.test.ts", cut: false });
+  assert.equal(pr.failedLog(out, "renamed").steps.length, 2); // no line names the check: every failed job
+  const long = Array.from({ length: 400 }, (_v, i) => `test\tstep\t2026-03-09T16:31:00Z line ${i}`).join("\n"), l = pr.failedLog(long, "test");
+  assert.equal(l.text.split("\n").length, pr.CI_LINES); assert.equal(l.text.split("\n").at(-1), "line 399"); assert.equal(l.cut, true);
+  const wide = Array.from({ length: 100 }, () => `test\tstep\t${"x".repeat(1000)}`).join("\n");
+  assert.ok(new TextEncoder().encode(pr.failedLog(wide, "test").text).length <= pr.CI_BYTES);
+  const p = pr.ciPrompt({ pr: { number: 7, title: "T" }, check: "test", steps: ["Run npm test"], text: "a ``` b" });
+  assert.ok(p.includes('the CI check "test" failed in the step "Run npm test"')); assert.ok(p.includes("````text\na ``` b\n````"));
+  assert.equal(pr.preMergeChecks({ ctx: { checks: [{ name: "test", bucket: "fail", link: "L" }] } })[0].link, "L");
+}
+
+// The key: SHA-256 of the whole patch but the hunks' line numbers. A binary file whose blob changed, a mode change and
+// a change of the same size lose the mark; a hunk that only moved keeps it, its function context included.
+{
+  assert.equal(pr.sha256(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  assert.equal(pr.sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  assert.equal(pr.sha256("a".repeat(1000)), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
+  assert.equal(pr.sha256("ü€😀"), "bec2d3e7c2047c817dc4c8c4e13f7a4801bb0c7f8798e3ac3e2fd65d71cb4993");
+  const viewed = (was, now) => pr.keepViewed(["f"], { f: pr.fileKey({ path: "f", lines: was }) }, [{ path: "f", lines: now }]).seen.length === 1;
+  const bin = (id) => [`index 0000000..${id}`, "Binary files a/f and b/f differ"];
+  assert.equal(viewed(bin("aaaaaaa"), bin("bbbbbbb")), false, "a binary file that changed");
+  assert.equal(viewed(["old mode 100644", "new mode 100755"], ["old mode 100644", "new mode 100644"]), false, "another mode");
+  assert.equal(viewed(["index 1..2 100644", "@@ -1 +1 @@", "-a", "+b"], ["index 1..3 100644", "@@ -1 +1 @@", "-a", "+c"]), false, "same size, other content");
+  assert.equal(viewed(["index 1..2 100644", "@@ -1 +1 @@ f()", "-a", "+b"], ["index 1..2 100644", "@@ -40 +41 @@ f()", "-a", "+b"]), true, "only moved");
+  assert.equal(viewed(["@@ -1 +1 @@ f()", "-a", "+b"], ["@@ -1 +1 @@ g()", "-a", "+b"]), false, "another function around it");
+  const huge = ["@@ -1 +1 @@", `+${"x".repeat(pr.KEY_MOST)}`];
+  assert.equal(pr.fileKey({ lines: huge }), null);
+  assert.equal(viewed(huge, huge), false, "too big to key: read it again");
+  assert.deepEqual(pr.keepViewed(["f"], {}, [{ path: "f", lines: ["+a"] }]).seen, [], "a save with keys but none for it");
+}
+
+// Changed words: the pairs of a block, the words that differ, nothing for lines that only share blanks or are too long.
+{
+  const rows = pr.diffRows(["@@ -1,4 +1,4 @@", " a", "-const x = 1;", "-y", "+const x = 2;", "+z", "+extra", " b"]);
+  assert.deepEqual([...pr.linePairs(rows)], [[2, 4], [4, 2], [3, 5], [5, 3]]);
+  assert.deepEqual(pr.wordDiff("const x = 1;", "const x = 2;"), [[[10, 11]], [[10, 11]]]);
+  assert.deepEqual(pr.wordDiff("return a + b;", "return a - c;"), [[[9, 12]], [[9, 12]]], "two changed words and the blank between them: one mark");
+  assert.deepEqual(pr.wordDiff("foo()", "bar[]"), [[], []], "no word in common: a replaced line");
+  assert.deepEqual(pr.wordDiff("a === b", "a == b"), [[[2, 5]], [[2, 4]]], "an operator is one token");
+  assert.deepEqual(pr.wordDiff("a ".repeat(200), "b ".repeat(200)), [[], []]);
+}

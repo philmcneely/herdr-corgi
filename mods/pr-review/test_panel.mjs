@@ -197,9 +197,9 @@ S.files.set("/h/pr-data/prs.json", JSON.stringify({ generated: new Date().toISOS
 // ---- Setup's first line says what the list comes to
 {
   const { setupSummary } = await import("./setup-view.js");
-  const now = 1e12, row = (id, status) => ({ id, status });
+  const now = 1e12, row = (id, status, need = "required") => ({ id, status, need });
   assert.equal(setupSummary([row("git", "ok"), row("gh", "ok")], now - 120000, now), "All 2 programs were found. Checked 2 min ago.");
-  assert.equal(setupSummary([row("git", "ok"), row("codex", "optional-missing")], now, now), "Everything required was found; 1 optional program is not installed. Checked just now.");
+  assert.equal(setupSummary([row("git", "ok"), row("codex", "optional-missing", "optional")], now, now), "Everything required was found; 1 optional program is not installed. Checked just now.");
   assert.match(setupSummary([row("git", "missing"), row("gh", "logged-out"), row("x", "ok")], now + 5000, now), /^2 of 3 programs are missing or not signed in: git, gh\. .* Checked just now\.$/);
 }
 // ---- "Discard" asks once
@@ -654,4 +654,67 @@ S.files.set("/h/pr-data/prs.json", JSON.stringify({ generated: new Date().toISOS
     assert.ok(made.spawn > 0 && made.timer > 0, "a live window: init starts its tasks and its timer");
   } finally { S.checking = false; S.exec = null; }
 }
+// ---- a remote on a host that is neither GitHub nor GitLab has no slug: no gh or glab call is made for it
+{
+  const origin = { "/gh": "git@github.com:o/r.git", "/gl": "https://gitlab.com/g/sub/p.git", "/other": "git@git.example.org:o/r.git" };
+  S.exec = async (cmd, args, o) => ({ code: 0, stdout: origin[o?.cwd] + "\n", stderr: "" });
+  const v = new PrReview(); v.init({}, cx); await flush();
+  assert.deepEqual(await v.slugInfo("/gh"), { slug: "o/r", host: "github", hostname: "github.com" });
+  assert.deepEqual(await v.slugInfo("/gl"), { slug: "g/sub/p", host: "gitlab", hostname: "gitlab.com" });
+  assert.equal(await v.slugInfo("/other"), null, "an unknown host is not sent to gh api graphql");
+  S.exec = null;
+}
 console.log("panel ok");
+
+// ---- a GitLab merge request takes a direct review too, and an unknown host does not
+{
+  const v = new PrReview();
+  v.prSel = { url: "https://gitlab.com/g/sub/p/-/merge_requests/7" };
+  assert.ok(v.routes().includes("github"), "a merge request posts directly, like a pull request");
+  v.prSel = { url: "https://example.com/x", session: null };
+  assert.deepEqual(v.routes(), ["agent"], "an unknown host only sends to an agent");
+}
+
+// ---- the composer names the host it posts to: GitHub as always, GitLab for a merge request
+{
+  const v = new PrReview(); v.init({}, cx); await flush();
+  v.comments = []; v.composeMore = true; v.editing = null;
+  v.prSel = { url: "https://github.com/o/r/pull/8" };
+  assert.ok(v.composeButtons().some((b) => b.label === "Post now to GitHub" || b[0] === "Post now to GitHub"), "a pull request: Post now to GitHub");
+  v.prSel = { url: "https://gitlab.com/g/p/-/merge_requests/7" };
+  assert.ok(v.composeButtons().some((b) => b.label === "Post now to GitLab" || b[0] === "Post now to GitLab"), "a merge request: Post now to GitLab");
+}
+
+// ---- Power Tools' File Editor: once its manifest is in the home it is offered first for a file (not for a folder),
+// and a click asks it through its shared request file-editor.open, starting no process; back from the review layout
+// first, its pane focused or split in. Without the manifest nothing changes.
+{
+  const EV = await import("./editor-view.js");
+  const procs = [], target = { root: "/co/fe", file: "src/a.ts", line: 7 };
+  S.exec = async (cmd, args = []) => { procs.push([cmd, ...args]); return { code: 0, stdout: "", stderr: "" }; };
+  S.files.set("/Applications/Visual Studio Code.app/Contents/Info.plist", "<plist/>");
+  for (const k of ["editor.choice", "file-editor.open", "review.layout", "review.back"]) Map.prototype.set.call(S.store, k, null);
+  S.files.delete("/h/pr-review.config.json"); S.files.delete("/h/editor.dry-run"); S.files.delete("/h/mods/file-editor/mod.json");
+  EV.forgetEditors(); EV.editorFor(target, cx); await flush(); await settle();
+  assert.equal(EV.editorFor(target, cx)?.id, "vscode", "without File Editor: as before");
+  S.files.set("/h/mods/file-editor/mod.json", "{}");
+  EV.forgetEditors(); EV.editorFor(target, cx); await flush(); await settle();
+  assert.deepEqual([EV.editorFor(target, cx)?.id, EV.editorFor({ root: "/co/fe" }, cx)?.id], ["herdr", "vscode"], "File Editor first for a file; a folder keeps its editor");
+  assert.match(EV.editorMenu(target, "t")[0][0], /File Editor/, "first in the menu");
+  S.focused = { space: "s1", tab: "t1" }; S.panes = []; S.runs = []; procs.length = 0;
+  Map.prototype.set.call(S.store, "layout", "review");
+  assert.equal(await EV.openIn(target), null);
+  const req = S.store.get("file-editor.open");
+  assert.deepEqual([req.tab, req.path, req.on, req.select], ["t1", "/co/fe/src/a.ts", null, { line: 7, start: 0, end: 0 }]);
+  assert.deepEqual(S.runs.map((r) => r[0]), ["layout.switch", "pane.split"], "back to the tabs, then the editor split in");
+  assert.deepEqual(S.runs[1][1], { direction: "right", mod: "file-editor", props: { tab: "t1" } });
+  assert.deepEqual(procs.filter((p) => p[0] !== "python3"), [], "no process");
+  S.panes = [{ pane: "p9", tab: "t1", mod: "file-editor" }]; S.runs = []; Map.prototype.set.call(S.store, "layout", "main");
+  await EV.openIn(target);
+  assert.deepEqual(S.runs, [["pane.focus", { pane: "p9" }]], "the tab's editor is focused");
+  S.files.set("/h/editor.dry-run", ""); S.runs = []; Map.prototype.set.call(S.store, "file-editor.open", null);
+  await EV.openIn(target);
+  assert.deepEqual([S.runs, S.store.get("file-editor.open"), EV.dryOpened().at(-1).argv], [[], null, ["file-editor.open", "/co/fe/src/a.ts:7"]], "a dry run asks nothing");
+  S.files.delete("/h/editor.dry-run"); S.files.delete("/h/mods/file-editor/mod.json"); EV.forgetEditors(); S.focused = null; S.panes = [];
+  console.log("ok File Editor");
+}

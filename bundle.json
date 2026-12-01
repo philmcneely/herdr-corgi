@@ -1,18 +1,18 @@
 {
   "goto": {
     "repo": "https://github.com/saefty/herdr-corgi-goto",
-    "tag": "v0.3.1",
-    "sha": "51c88a553a786d126fb4b0a6bd678be795d619d7"
+    "tag": "v0.4.0",
+    "sha": "d46702f0f46c5c8f62037c15f22b73b02c0b6d53"
   },
   "pr-review": {
     "repo": "https://github.com/saefty/herdr-corgi-pr-review",
-    "tag": "v0.14.0",
-    "sha": "f0cabf2e2a9d98daf8077253ab2c2dd113fbd77e"
+    "tag": "v0.15.0",
+    "sha": "4752edc958694a9de66b38fe1268e766e47be161"
   },
   "chatbar": {
     "repo": "https://github.com/saefty/herdr-corgi-chatbar",
-    "tag": "v0.3.0",
-    "sha": "f61ee7fe667e5c896f822e8b6367f92e597a57cd"
+    "tag": "v0.4.0",
+    "sha": "7c9b503b32dfdd36bb9b0a140c9e404c947d743a"
   },
   "timetrack": {
     "repo": "https://github.com/saefty/herdr-corgi-timetrack",

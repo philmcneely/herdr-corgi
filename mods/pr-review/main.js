@@ -19,16 +19,18 @@ import { v_flex, h_flex, InputState, Input, Scrollbar, Editor, EditorState, Text
 import { focused, exec, hc, run, theme, settings, readTextFile, writeTextFile, shared, setShared, appHome, home, layout, props, watchFolder, nextCommand, checking } from "herdr";
 import { spaces, panes, agents, terminals, feed, feedIfAsked, whenFed } from "./live.js"; // never straight from Herdr: one read and this copy is drawn on every agent's status change
 import { diffRows, buildPrompt, splitPatch, selection, nextChange, lineLabel, anchorRow, buildReview, hunksOf, hash, uiLine, reviewRequest, mapReview, triageOf, isSecurity, withThreats, knownOf } from "./pr.js";
-import { parsePrRef, ghTarget, pruneSources, codeModel, windowActive, pollDue, pollAfter, tabName } from "./pr.js";
+import { parsePrRef, ghTarget, pruneSources, codeModel, windowActive, pollDue, pollAfter, tabName, linePairs, wordDiff } from "./pr.js";
+import { hostOfLink, parseRemote } from "./host.js";
 import * as C from "./context.js";
 import { tabArgs } from "./threads.js"; // a new Claude tab with the PR's text: no MCP servers
 import { loadDiff, saveDiff } from "./diffcache.js";
 import { setupBanner, renderSetup, loadSetup, runSetup, openUrl, readConfig } from "./setup-view.js";
 import { chip, PRIORITY_TIP, layoutPump } from "./stack.js";
-import { panelState, bodyTab, DONE_DAYS, diffTooLarge, filesToDiff, isOpenPr, byState, listRows, riskSignal, progressText, pendingText, rowMarks, mineGroups, progressRows, removedText, withPick, openSig, panelShown, byRef, fileRisk, leftNow, wrapCode, codeCols, sliceSpans, markLabel, textW, panelButtons, panelHit, panelPress, PANEL_EDGE, spaceFolders, headBranch, spaceBranches, branchPrQuery, branchPrs, spaceOrder, focusedPr, spaceEmpty, worktreePrs } from "./views.js";
+import { panelState, bodyTab, DONE_DAYS, diffTooLarge, filesToDiff, isOpenPr, byState, listRows, riskSignal, progressText, pendingText, rowMarks, mineGroups, progressRows, removedText, withPick, openSig, panelShown, byRef, fileRisk, leftNow, wrapCode, codeCols, sliceSpans, markLabel, textW, panelButtons, panelHit, panelPress, PANEL_EDGE, spaceFolders, headBranch, spaceBranches, eachRepo, branchPrQuery, branchPrs, spaceOrder, focusedPr, spaceEmpty, worktreePrs } from "./views.js";
 import { keepLast, dragPath, miniRowPx } from "./views.js"; // every cache has a limit; a file head's path to drag; the chip's own row
 import { ReviewMode, startReview, startExplore, saveKey, flowCard, modelPills, modelLabel, renderReviews, renderAgentBar, renderKeys, renderCardMenu, renderMini, miniModel, resumeMini } from "./review.js";
-import { highlightJob, highlightStep, langOf, firstLineOf, colors, renderLine, editorSyntax } from "./syntax.js";
+import { shownName } from "./names.js";
+import { highlightJob, highlightStep, langOf, firstLineOf, colors, renderLine, renderMarked, editorSyntax } from "./syntax.js";
 import { TYPE } from "./views.js"; // the text sizes (U34)
 import { editorLink, editorCommand, startOpen, setEditors } from "./editor-view.js"; // "Open in <Editor>"
 import { copyText } from "./setup-view.js";
@@ -339,9 +341,12 @@ export default class PrReview extends View {
     if (before !== null) return before;
     const keep = (source, text) => saveDiff(base, pr.url, head, source, text, writeTextFile)
       .then(() => exec("python3", [`${appHome()}/mods/pr-review/prs.py`, "--prune"])).catch(() => null); // bounds the cache folder
-    const r = await exec("gh", ["pr", "diff", pr.url, "--color", "never"], { timeout: 60000 });
-    if (r.code !== 0 && diffTooLarge(r.stderr)) { const t = await this.apiPrDiff(pr); keep("api", t); return t; }
-    if (r.code !== 0) throw new Error(`gh pr diff: ${r.stderr.trim()}`);
+    const gitlab = hostOfLink(pr.url) === "gitlab";
+    const r = gitlab
+      ? await exec("python3", [`${appHome()}/mods/pr-review/mrs.py`, "diff", pr.url], { timeout: 120000 })
+      : await exec("gh", ["pr", "diff", pr.url, "--color", "never"], { timeout: 60000 });
+    if (!gitlab && r.code !== 0 && diffTooLarge(r.stderr)) { const t = await this.apiPrDiff(pr); keep("api", t); return t; }
+    if (r.code !== 0) throw new Error(`${gitlab ? "mrs.py diff" : "gh pr diff"}: ${String(r.stderr).trim()}`);
     keep("gh", r.stdout);
     return r.stdout;
   }
@@ -802,25 +807,29 @@ export default class PrReview extends View {
   // A click on a source: for this space (the newest 30 spaces kept), and as the last pick for spaces without one.
   pickSource(k) { setShared("pr.source", k); setShared("pr.sourceBy", withPick(shared("pr.sourceBy"), location().space ?? "", k)); }
 
-  // The active space's repo: {root, slug: owner/name from origin}, or null outside a GitHub repo.
+  // The active space's repo: {root, slug, host}, or null outside a repo whose origin names one.
   async spaceRepo() {
-    const cwd = location().cwd, repo = cwd ? await this.repoOf(cwd) : null, slug = repo ? await this.slugOf(repo.root) : null;
-    return slug ? { root: repo.root, slug } : null;
+    const cwd = location().cwd, repo = cwd ? await this.repoOf(cwd) : null, info = repo ? await this.slugInfo(repo.root) : null;
+    return info?.slug ? { root: repo.root, slug: info.slug, host: info.host, hostname: info.hostname } : null;
   }
-  // A repo's owner/name on GitHub from its origin (one git call per repo, remembered), null for another host or none.
-  async slugOf(root) {
+  // A repo's path on its host and which host that is, from its origin (one git call per repo, remembered).
+  async slugInfo(root) {
     if (!this.slugs.has(root)) {
       const r = await exec("git", ["remote", "get-url", "origin"], { cwd: root }).catch(() => null);
-      this.slugs.set(root, /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(r?.stdout.trim() ?? "")?.[1] ?? null);
+      const parsed = parseRemote(r?.stdout.trim() ?? "", { host: this.cfg?.host });
+      // A host that is neither GitHub nor GitLab has no PRs to ask about: null, as before GitLab was read.
+      this.slugs.set(root, parsed?.repo && parsed.host ? { slug: parsed.repo, host: parsed.host, hostname: parsed.hostname } : null);
     }
     return this.slugs.get(root);
   }
+  async slugOf(root) { return (await this.slugInfo(root))?.slug ?? null; }
   // A folder's checkout: its repo, GitHub name and branch. The branch is read from the HEAD file, so looking again
   // costs no git call (a worktree has its own); null outside a repo.
   async checkout(cwd) {
     const repo = await this.repoOf(cwd);
     if (!repo) return null;
-    return { cwd, root: repo.root, base: repo.base, slug: await this.slugOf(repo.root), branch: headBranch(await readTextFile(`${repo.gitdir}/HEAD`).catch(() => null)) };
+    const info = await this.slugInfo(repo.root);
+    return { cwd, root: repo.root, base: repo.base, slug: info?.slug ?? null, host: info?.host ?? null, hostname: info?.hostname ?? null, branch: headBranch(await readTextFile(`${repo.gitdir}/HEAD`).catch(() => null)) };
   }
 
   // A PR's context for one you didn't open: the contexts' rules on its folder and remote, else the context your
@@ -851,6 +860,20 @@ export default class PrReview extends View {
     });
   }
 
+  // A GitLab project's open merge requests of these branches, as the PR objects ghTarget reads (mrs.py). The project
+  // goes as its URL, so a self-hosted GitLab is asked, not gitlab.com.
+  async glabBranches(slug, branches, hostname) {
+    const r = await exec("python3", [`${appHome()}/mods/pr-review/mrs.py`, "branches", `https://${hostname}/${slug}`, ...(branches ?? [])], { timeout: 60000 }).catch((e) => ({ code: 1, stdout: "", stderr: String(e) }));
+    if (r.code !== 0) throw new Error(String(r.stderr ?? "").trim().slice(0, 200) || "mrs.py branches failed");
+    return JSON.parse(r.stdout);
+  }
+  // A GitLab project's open merge requests, as the PR objects ghTarget reads (mrs.py).
+  async glabMerges(slug, hostname) {
+    const r = await exec("python3", [`${appHome()}/mods/pr-review/mrs.py`, "list", `https://${hostname}/${slug}`], { timeout: 60000 }).catch((e) => ({ code: 1, stdout: "", stderr: String(e) }));
+    if (r.code !== 0) throw new Error(String(r.stderr ?? "").trim().slice(0, 200) || "mrs.py list failed");
+    return JSON.parse(r.stdout);
+  }
+
   // One source's list into this.srcLists[now]: its key in sources.json and how to fetch it; fresh from the file, else
   // gh (repo: one gh pr list; review: one search; space: one GraphQL call per repo with all its branches).
   async loadList(now, cx, { space, stale, force, quiet = false }) {
@@ -864,11 +887,17 @@ export default class PrReview extends View {
       if (stale()) return;
       this.spaceHeads = new Map(found.map((c) => [c.cwd, c]));
       key = repos.length ? `space:${hash(JSON.stringify(repos.map((r) => [r.slug, r.branches])))}` : null; why = spaceEmpty(found, repos);
-      fetch = async () => (await Promise.all(repos.map(async (r) => branchPrs(await gh(["api", "graphql", "-f", `query=${branchPrQuery(r.slug, r.branches)}`]))
-        .map((p) => ghTarget(p, { repo: r.slug, cwd: r.roots[p.headRefName] ?? null, source: now, context: this.contextOfPr(r.slug, r.roots[p.headRefName] ?? null, spaceC) }))))).flat();
+      fetch = () => eachRepo(repos, async (r) => {
+        const list = r.host === "gitlab" ? await this.glabBranches(r.slug, r.branches, r.hostname)
+          : r.host === "github" ? branchPrs(await gh(["api", "graphql", "-f", `query=${branchPrQuery(r.slug, r.branches)}`]))
+          : [];
+        return list.map((p) => ghTarget(p, { repo: r.slug, cwd: r.roots[p.headRefName] ?? null, source: now, context: this.contextOfPr(r.slug, r.roots[p.headRefName] ?? null, spaceC) }));
+      });
     } else if (now === "repo") {
       key = sr ? `repo:${sr.slug}` : null;
-      fetch = async () => (await gh(["pr", "list", "-R", sr.slug, "--state", "open", "--limit", "50", "--json", GH_FIELDS])).map((p) => ghTarget(p, { repo: sr.slug, cwd: sr.root, source: now, context: this.contextOfPr(sr.slug, sr.root, spaceC) }));
+      fetch = async () => (sr.host === "gitlab"
+        ? (await this.glabMerges(sr.slug, sr.hostname)).map((p) => ghTarget(p, { repo: sr.slug, cwd: sr.root, source: now, context: this.contextOfPr(sr.slug, sr.root, spaceC) }))
+        : (await gh(["pr", "list", "-R", sr.slug, "--state", "open", "--limit", "50", "--json", GH_FIELDS])).map((p) => ghTarget(p, { repo: sr.slug, cwd: sr.root, source: now, context: this.contextOfPr(sr.slug, sr.root, spaceC) })));
     } else {
       key = "review";
       fetch = async () => (await gh(["search", "prs", "--review-requested=@me", "--state", "open", "--limit", "50", "--json", "repository,number,title,author,updatedAt,url,isDraft"])).map((p) => {
@@ -1110,12 +1139,14 @@ export default class PrReview extends View {
           .when(on && Boolean(tri?.why), (e) => e.child(div().mt(3).pl(8).border_l(3).border_color(t.accent).text_size(TYPE.panel).line_height(1.4).whitespace_normal().text_color(t.foreground).child(tri.why)));
       });
     // A PR you didn't open: author, draft, review decision, +/−, age; its repo for review requests.
-    const other = (p) => [src === "review" ? p.repo : null, p.author ? `@${p.author}` : null, REVIEW[p.review]?.[0],
+    // Names while Hide names is on (shared names.hidden; names.js): made up as drawn, real in every action.
+    const hide = shared("names.hidden") === true, nm = (kind, s) => shownName(hide, kind, s);
+    const other = (p) => [src === "review" ? nm("repo", p.repo) : null, p.author ? `@${nm("author", p.author)}` : null, REVIEW[p.review]?.[0],
       p.add != null ? `+${p.add} −${p.del}` : null, p.updatedAt ? age(p.updatedAt) : null].filter(Boolean).join(" · ");
     const row = (p) => (src === "mine"
       ? item(`pick-${p.url}`, this.prSel?.url === p.url, `#${p.number} ${p.title ?? ""}`,
-        `${p.repo.split("/").pop()} · ${p.sessionTitle ?? p.session.slice(0, 8)}`, p.state, p.agent && `↳ ${p.agent}`, (_e, cx) => this.choose(p, cx), p)
-      : item(`pick-${src}-${p.url}`, this.prSel?.url === p.url, `#${p.number} ${p.title ?? ""}`, src === "space" ? [p.head, other(p)].filter(Boolean).join(" · ") : other(p), p.state,
+        `${nm("repo", p.repo).split("/").pop()} · ${p.sessionTitle ? nm("title", p.sessionTitle) : p.session.slice(0, 8)}`, p.state, p.agent && `↳ ${nm("title", p.agent)}`, (_e, cx) => this.choose(p, cx), p)
+      : item(`pick-${src}-${p.url}`, this.prSel?.url === p.url, `#${p.number} ${p.title ?? ""}`, src === "space" ? [p.head && nm("branch", p.head), other(p)].filter(Boolean).join(" · ") : other(p), p.state,
         focusedPr(p, focus) ? "focused agent" : null, (_e, cx) => this.pickTarget(p, cx), p, "The PR of the branch the focused pane is on"));
     const inView = C.tagged(ctxDoc()) ? " (in this view)" : "", n = open.filter((p) => this.triage?.has(p.url)).length; // triaged rows of this list
     // One sentence for an empty list: what is going on, or what to do.
@@ -1166,13 +1197,29 @@ export default class PrReview extends View {
     // Wrap (the review's switch, shared "review.wrap"): a long line takes as many visual lines as the panel's width
     // asks for, broken as in the review (views.js wrapCode), each with its colours (sliceSpans).
     const spans = (plain ? null : this.spans?.[i]) ?? [], s = String(text ?? ""), starts = this.lineWraps(row);
-    const line = (a, b) => h_flex().h(LINE_H).flex_none().overflow_hidden().children(renderLine(div, s.slice(a, b), starts.length > 1 ? sliceSpans(spans, a, b ?? s.length) : spans, colors(t)));
+    const words = plain ? null : this.panelWords(i), bg = kind === "+" ? "#2ea04359" : "#f8514959";
+    const cut = (a, b) => words?.map(([p, q]) => [Math.max(p, a) - a, Math.min(q, b ?? s.length) - a]).filter(([p, q]) => q > p);
+    const line = (a, b) => h_flex().h(LINE_H).flex_none().overflow_hidden().children(renderMarked(div, s.slice(a, b), starts.length > 1 ? sliceSpans(spans, a, b ?? s.length) : spans, colors(t), cut(a, b), bg));
     return h_flex().id(part ? `r-${i}.${part}` : `r-${i}`).w_full().flex_none().gap(10).items_start()
       .when(kind === "+", (e) => e.bg("#2ea0431a")).when(kind === "-", (e) => e.bg("#f851491a"))
       .when(!plain && i >= lo && i <= hi && this.sel !== null, (e) => e.bg(t.selection))
       .when(selectable, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)))
       .child(div().w(30).h(LINE_H).flex_none().flex().items_center().justify_end().text_color(t.dim).child(number === undefined || part ? "" : String(number)))
       .child(v_flex().flex_1().min_w(0).overflow_hidden().children(part === null ? starts.map((a, k) => line(a, starts[k + 1])) : [line(starts[part] ?? 0, starts[part + 1])]));
+  }
+  // The changed words of a row of a changed line pair (pr.js linePairs, wordDiff), as in the review: worked out when
+  // the row is first drawn, kept per rows array.
+  panelWords(i) {
+    const rows = this.rows, k = rows[i]?.kind;
+    if (k !== "-" && k !== "+") return null;
+    if (this.panelWordMemo?.rows !== rows) this.panelWordMemo = { rows, pairs: linePairs(rows), marks: new Map() };
+    const w = this.panelWordMemo;
+    if (!w.marks.has(i)) {
+      const j = w.pairs.get(i);
+      if (j === undefined) w.marks.set(i, null);
+      else { const [lo, hi] = i < j ? [i, j] : [j, i], [x, y] = wordDiff(rows[lo].text, rows[hi].text); w.marks.set(lo, x); w.marks.set(hi, y); }
+    }
+    return w.marks.get(i);
   }
   // Where a line breaks with Wrap on (views.js wrapCode), kept per row and width: every render asks for every row.
   lineWraps(row) {
@@ -1523,7 +1570,7 @@ export default class PrReview extends View {
     }
     const t = theme();
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
-    const named = this.pr ?? this.prSel, title = named ? `#${named.number} ${named.title ?? ""}` : this.base ? `vs ${this.base}` : "PR";
+    const named = this.pr ?? this.prSel, title = named ? `#${named.number} ${named.title ?? ""}` : this.base ? `vs ${shownName(shared("names.hidden") === true, "branch", this.base)}` : "PR";
     const anchor = this.anchor();
     const where = this.open ? `${this.open.split("/").pop()}${anchor?.start !== undefined ? " " + uiLine(anchor) : ""}` : "whole diff";
     const canSend = Boolean((this.root || this.pr) && !this.sending);
@@ -1644,7 +1691,7 @@ export default class PrReview extends View {
       .track_focus(this.fh).on_key_down((e, cx) => this.onKey(e, cx))
       .child(header)
       .when(Boolean(setupBanner(this, t)), (e) => e.child(setupBanner(this, t)))
-      .when(state === "setup", (e) => e.child(renderSetup(this, t)))
+      .when(state === "setup", (e) => e.child(renderSetup(this, t, cx)))
       .when(state === "picking", (e) => e.child(pickBody()))
       .when(state === "selected", (e) => e
         .when(Boolean(this.prSel && !shownIn(this.prSel)), (e) => e.child(h_flex().flex_none().flex_wrap().px(14).py(6).gap(8).items_center().bg(t.ansi3 + "1c").border_b(1).border_color(t.border).text_size(TYPE.small)

@@ -159,6 +159,8 @@ test("only reading a folder as text says it is a folder", () => {
   assert.equal(isFolder(new Error("`herdr.readTextFile`: stream did not contain valid UTF-8")), false); // a binary file
   assert.equal(isFolder(new Error("`herdr.readTextFile`: Permission denied (os error 13)")), false);
   assert.equal(isFolder(undefined), false);
+  // herdr-app 0.1.18 says this for a folder (and for a device or socket, which are not files either).
+  assert.equal(isFolder(new Error("`herdr.readTextFile`: Not a regular file")), true);
 });
 
 test("a link opens with the platform's own program", () => {

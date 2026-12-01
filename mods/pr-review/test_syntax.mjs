@@ -467,3 +467,12 @@ console.log(`10k lines, memoized second call included: ${(performance.now() - t1
   assert.ok(steps >= 5, `${steps} slices`);
 }
 console.log("syntax ok");
+
+// Changed words cut the colored runs: the mark keeps each piece's color.
+{
+  const { markRuns } = await import("./syntax.js");
+  const rs = [{ start: 0, end: 5, text: "const", color: "k" }, { start: 5, end: 12, text: " x = 1;", color: "p" }];
+  assert.deepEqual(markRuns(rs, [[10, 11]]).map((r) => [r.text, r.color, r.mark]), [["const", "k", false], [" x = ", "p", false], ["1", "p", true], [";", "p", false]]);
+  assert.equal(markRuns(rs, []), rs);
+  console.log("ok changed words");
+}

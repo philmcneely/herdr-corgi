@@ -1,6 +1,6 @@
 // Run: node --test test_screen.mjs
 import assert from "node:assert/strict";
-import { parseScreen, nextScreen } from "./screen.js";
+import { parseScreen, nextScreen, paragraphs, codey } from "./screen.js";
 
 // Claude Code permission prompt: options become buttons, the question stays above them.
 const perm = [
@@ -207,4 +207,67 @@ console.log("ok");
   assert.equal(nextScreen(shown, { lines: [], options: [], error: "no such terminal" }), shown);
   assert.equal(nextScreen(shown, parseScreen("")), shown);
   console.log("ok next question");
+}
+
+// AskUserQuestion as Claude Code draws it under a sub-agent's message: the chrome above goes, the "◻ <header>" line
+// becomes the heading, the whole question is kept (not cut for six options), the free-input options are marked and
+// "(Recommended)" becomes a flag. Invented screen modelled on Claude Code's.
+{
+  const long = "The import reads about two million rows per run and the workers restart often, so the cache choice decides how much is fetched again after a restart.";
+  const r = parseScreen([
+    "⏺ Agent(Plan the import)",
+    "  ⎿  Done (12 tool uses · 40k tokens · 2m 3s)",
+    "› Message from @general-purpose (ctrl+o to expand)",
+    "  ⎿  Read 80 lines (ctrl+o to expand)",
+    "",
+    "────────────────────────────────────────",
+    " ◻ Import cache",
+    "",
+    " Which cache should the import use?",
+    "",
+    ` ${long.slice(0, 70)}`,
+    ` ${long.slice(70)}`,
+    "",
+    " Pick one; the others stay possible later.",
+    " See docs/import/cache.md for the numbers.",
+    "",
+    " ❯ 1. Shared Redis (Recommended)",
+    "      Survives worker restarts.",
+    "   2. In-process memory",
+    "      Fastest, lost on restart.",
+    "   3. Files under tmp/",
+    "   4. No cache",
+    "   5. Type something.",
+    " ────────────────────────",
+    "   6. Chat about this",
+    "",
+    " Enter to select · ↑/↓ to navigate · Esc to cancel",
+  ].join("\n"));
+  assert.equal(r.header, "Import cache");
+  assert.deepEqual(r.lines, ["Which cache should the import use?", "", long.slice(0, 70), long.slice(70), "",
+    "Pick one; the others stay possible later.", "See docs/import/cache.md for the numbers."]);
+  assert.deepEqual(r.options.map((o) => o.key), ["1", "2", "3", "4", "5", "6"]);
+  assert.deepEqual(r.options[0], { key: "1", label: "Shared Redis", recommended: true });
+  assert.deepEqual(r.options[1], { key: "2", label: "In-process memory" });
+  assert.deepEqual(r.options.filter((o) => o.free).map((o) => o.key), ["5", "6"]);
+
+  // Without a header line the chrome goes too, and the hint after a line's text.
+  const plain = parseScreen(["⏺ Done.", "› Message from @helper (ctrl+o to expand)", "(ctrl+o to expand)", "Which one?", "❯ 1. A", "  2. B"].join("\n"));
+  assert.deepEqual(plain.lines, ["⏺ Done.", "Which one?"]);
+  assert.equal(plain.header, undefined);
+
+  // Several questions: the heading is the first one not answered yet.
+  const two = parseScreen(["←  ☒ Storage  ☐ Tests  ✔ Submit  →", "", "Which tests?", "❯ 1. Unit", "  2. Both"].join("\n"));
+  assert.equal(two.header, "Tests");
+  assert.deepEqual(two.lines, ["Which tests?"]);
+  console.log("ok ask chrome");
+}
+
+// Question text in the UI font: hard-wrapped prose joins into paragraphs; code, paths and list items stay lines.
+{
+  assert.deepEqual(paragraphs(["Which cache should the import", "use? It runs nightly.", "", "- Redis", "- Memory", "  npm run import", "See it:", "docs/cache.md"]),
+    ["Which cache should the import use? It runs nightly.", "", "- Redis", "- Memory", "  npm run import", "See it:", "docs/cache.md"]);
+  assert.ok(codey("docs/import/cache.md") && codey("  SELECT 1") && codey("$ npm test"));
+  assert.ok(!codey("See docs/import/cache.md for the numbers."));
+  console.log("ok paragraphs");
 }

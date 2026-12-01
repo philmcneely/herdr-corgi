@@ -10,23 +10,29 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, spaces, panes, commands, layouts, keys, shared, setShared, run, exec, theme, props, closeOverlay, appHome, home, readTextFile, writeTextFile, notify, focused, knownAgents, checking, window as appWindow } from "herdr";
+import { agents, spaces, panes, commands, layouts, keys, shared, setShared, run, exec, theme, props, closeOverlay, appHome, home, readTextFile, writeTextFile, notify, focused, knownAgents, checking, watchFolder, placement, nextCommand, window as appWindow } from "herdr";
 import { parseInput, resolveRepo, rank, prepare, fieldTokens, slugOf, originOf, expandHome, mergeItems, matchHandlers, contextOf, route, agentTask, branchName, withEnv, isFolder, urlOpener } from "./match.js";
 
 import { PROJECT_MARKS, candidates, foundFrom, gitLink, editorOf, editorName, openingLabel, openArgv } from "./editor.js";
+import { EMPTY, visit, step, arrived, withBack } from "./history.js";
+import { hider, namesBoot } from "./alias.js";
+import { FILES_MAX, fileQuery, looksLikeFile, prepareFiles, rankFiles, remember, repoRoot } from "./files.js";
 
 const API_VERSION = 1;
 const SHOWN = 10, ROW_H = 32, LIST_H = SHOWN * ROW_H;
+const FILES_FRESH = 60000, FILES_ROOTS = 3, RECENT_ROOTS = 10;
 const SCAN_EVERY = 10 * 60000, SCAN_MAX = 600, REMOTE_MAX = 200, REMOTE_TTL = 24 * 3600000, ASK_WAIT = 90000;
 // Neutral defaults; goto.config.json in the app home overrides them (roots, depth, cloneTo per context).
 const DEFAULTS = { roots: ["~/code", "~/src", "~/projects", "~/dev"], depth: 4, cloneTo: { default: "~/code" } };
 const ICON = (n) => `mods/workspace-chrome/${n}.svg`;
 const STATUS = { blocked: ["needs you", "blocked"], done: ["finished", "done"], working: ["working", "working"], idle: ["idle", "dim"] };
-const KIND_TIP = { editor: "Open this folder in the editor.", agent: "Jump to this agent session.", terminal: "Jump to this terminal.", tab: "Jump to this tab.", space: "Switch to this space.", command: "Run this command.", layout: "Switch to this layout.", url: "Open this link in your browser.", pr: "Open this pull request.", repo: "Open this repository.", start: "Start a new agent session.", new: "Open this folder as a new space.", clone: "Clone this repository and open it as a space.", handler: "Run this action.", ask: "Ask an agent to find the matching session." };
+const KIND_TIP = { back: "Go back to the tab you came from.", file: "Open this file in the editor.", editor: "Open this folder in the editor.", agent: "Jump to this agent session.", terminal: "Jump to this terminal.", tab: "Jump to this tab.", space: "Switch to this space.", command: "Run this command.", layout: "Switch to this layout.", url: "Open this link in your browser.", pr: "Open this pull request.", repo: "Open this repository.", start: "Start a new agent session.", new: "Open this folder as a new space.", clone: "Clone this repository and open it as a space.", handler: "Run this action.", ask: "Ask an agent to find the matching session." };
 const TITLES = { "app.palette": "Command palette", "app.settings": "Settings", "app.help": "Keys" };
 
 const configFile = () => `${appHome()}/goto.config.json`;
 const cacheFile = () => `${appHome()}/data/goto/cache.json`;
+const filesFile = () => `${appHome()}/data/goto/files.json`;
+const installedMod = (name) => readTextFile(`${appHome()}/mods/${name}/mod.json`).then((t) => t !== null, () => false);
 const providers = () => shared("goto.providers") ?? [];
 const fromProviders = (kind) => providers().flatMap((p) => (shared(`goto.${kind}.${p}`) ?? []).map((x) => ({ ...x, provider: p })));
 const hook = () => shared("goto.context") ?? null;
@@ -37,6 +43,31 @@ const tilde = (p) => (p && p.startsWith(home() + "/") ? `~${p.slice(home().lengt
 const within = (p, root) => Boolean(p && root) && (p === root || p.startsWith(root + "/"));
 const titleOf = (name) => TITLES[name] ?? (([n, v]) => `${v.replace(/_/g, " ")} ${n}`.replace(/^./, (c) => c.toUpperCase()))(name.split("."));
 
+// Back and forward (history.js): where the focus is, the shared history, and a step that goes there.
+const here = () => { const f = focused(); return f?.tab ? { space: f.space, tab: f.tab, pane: f.pane ?? null, terminal: f.terminal ?? null } : null; };
+const history = () => ({ ...EMPTY, ...(shared("goto.history") ?? {}) });
+const saveHistory = (h) => { if (JSON.stringify(shared("goto.history")) !== JSON.stringify(h)) setShared("goto.history", h); };
+const tabOf = (e) => { const s = spaces().find((x) => x.id === e.space); return s && [s, s.tabs.find((t) => t.id === e.tab)]; };
+const tabAlive = (e) => Boolean(tabOf(e)?.[1]);
+function travel(dir, from = here()) {
+  const r = step(history(), dir, from, tabAlive);
+  if (!r) return;
+  saveHistory(r.h);
+  run("space.select", { id: r.to.space });
+  run("tab.select", { id: r.to.tab });
+  if (r.to.pane && panes().some((p) => p.pane === r.to.pane)) run("pane.focus", { pane: r.to.pane });
+}
+
+// Hide names (alias.js): the shared flag Power Tools' Hide Names uses too (true, else absent or false).
+const namesHidden = () => shared("names.hidden") === true;
+// A toggle forgets the run the names were hidden in; the next check (checkNames) takes this one.
+const toggleNames = () => { setShared("names.hidden", !namesHidden()); if (shared("goto.boot") != null) setShared("goto.boot", null); };
+// This app run: the process id of Herdr (the parent of a program it starts). ponytail: a pid can come again after a
+// reboot; then names hidden before it stay hidden until toggled.
+const appRun = () => exec("sh", ["-c", "echo $PPID"]).then((r) => (r.code === 0 ? r.stdout.trim() || null : null), () => null);
+// Rows whose title is content (a session's, a file's, a command's): only a title that is a name in whole is hidden.
+const CONTENT = new Set(["agent", "terminal", "item", "file", "command", "layout", "start", "ask", "handler", "url"]);
+
 function ago(ms) {
   if (!ms) return "";
   const m = Math.floor((Date.now() - (ms < 1e12 ? ms * 1000 : ms)) / 60000);
@@ -45,6 +76,8 @@ function ago(ms) {
 
 export default class Goto extends View {
   init(_props, cx) {
+    // The floating copy: its props name the float ({float: "goto"}); placement() can still be null while the app starts.
+    if (props()?.float != null || placement()) return this.background(cx);
     // Others detect the contract here; they publish their keys regardless, so load order doesn't matter.
     if (shared("goto.api")?.version !== API_VERSION) setShared("goto.api", { version: API_VERSION });
     this.query = "";
@@ -70,6 +103,7 @@ export default class Goto extends View {
       cx.timer.after(450, (cx) => { if (this.query === q) this.lookup(cx); });
     });
     this.input.on("submit", (_e, cx) => this.go(this.list[this.at], cx));
+    this.from = here(); // where the box was opened: the tab a file opens in, where Back starts
     this.input.focus();
     cx.timer.after(600, () => this.input.focus());
     this.handle = cx.focus_handle();
@@ -92,10 +126,54 @@ export default class Goto extends View {
       this.activeSlug = r?.code === 0 ? slugOf(r.stdout.trim()) : null;
       this.refresh(cx);
     });
+    // Files of the shown space's repo (one `git ls-files`, cached), and whether Power Tools' File Editor is installed.
+    cx.spawn(async (cx) => {
+      this.fileEditor = await installedMod("file-editor");
+      this.otherHide = await installedMod("hide-names"); // Power Tools' Hide Names offers the toggle: no row of ours
+      this.checkNames();
+      this.refresh(cx);
+      await this.loadFiles(cx);
+    });
     // "Start agent" uses the agent people pick most (knownAgents: most picked first).
     cx.spawn(async (cx) => {
       this.agent = (await knownAgents().catch(() => [])).find((a) => a.installed && a.run?.length) ?? null;
       this.refresh(cx);
+    });
+  }
+
+  // The floating copy (README, "Back and forward"): it draws nothing, runs goto.back and goto.forward, and remembers
+  // the tab you leave whenever the focused tab changes (focused() every 400 ms: no process, a write only on a change).
+  background(cx) {
+    this.bg = true;
+    if (checking()) return;
+    cx.spawn(async () => {
+      for (;;) {
+        const c = await nextCommand(), name = c?.name ?? c;
+        if (name === "back" || name === "forward") travel(name);
+        else if (name === "hide-names") toggleNames();
+      }
+    });
+    this.last = here();
+    cx.spawn(async () => { this.otherHide = await installedMod("hide-names"); });
+    cx.timer.every(400, () => {
+      this.checkNames();
+      const now = here(), h = now && arrived(history(), this.last, now);
+      if (h) saveHistory(h);
+      if (now) this.last = now;
+    });
+  }
+
+  // Names hidden in an earlier run of Herdr are shown again (namesBoot). Only while they are hidden, only when Power
+  // Tools' Hide Names (which does the same) is not installed, and one process per copy at most.
+  checkNames() {
+    if (!namesHidden() || this.otherHide !== false || this.checkingNames) return;
+    this.checkingNames = true;
+    (this.run ? Promise.resolve(this.run) : appRun()).then((run) => {
+      this.run = run;
+      const w = namesBoot(namesHidden(), shared("goto.boot") ?? null, run);
+      if (w && "hidden" in w) setShared("names.hidden", w.hidden);
+      if (w) setShared("goto.boot", w.boot);
+      this.checkingNames = false;
     });
   }
 
@@ -139,6 +217,42 @@ export default class Goto extends View {
     await exec("mkdir", ["-p", `${appHome()}/data/goto`]).catch(() => null);
     const before = await readTextFile(cacheFile()).catch(() => null);
     await writeTextFile(cacheFile(), JSON.stringify({ at: this.scannedAt, roots: this.config.roots, repos: this.repos, remote }), before).catch(() => null);
+  }
+
+  // The shown space's repo (found by reading .git upward, no process) and its files: from data/goto/files.json when
+  // listed less than FILES_FRESH ago, else one `git ls-files` (tracked and untracked, not what git ignores). While the
+  // box is open a change under the repo lists them again, at most every few seconds. Not for a space on another machine.
+  async loadFiles(cx) {
+    const f = focused(), sp = f && spaces().find((s) => s.id === f.space);
+    const root = f?.cwd && !sp?.machine ? await repoRoot(f.cwd, (p) => readTextFile(p)) : null;
+    if (!root) return;
+    const cache = (await this.readJson(filesFile())) ?? {};
+    const hit = cache[root];
+    if (hit) { this.files = { root, list: prepareFiles(hit.paths) }; this.refresh(cx); }
+    if (!hit || Date.now() - hit.at > FILES_FRESH) await this.listFiles(root, cx);
+    this.readEditors();
+    for (let last = Date.now(); ;) {
+      const changed = await watchFolder(root).catch(() => null);
+      if (!changed?.length) return; // the box closed (its watch is cancelled) or the folder can't be watched
+      if (Date.now() - last < 5000) continue; // ponytail: a change in the 5 s after a listing waits for the next one
+      last = Date.now();
+      await this.listFiles(root, cx);
+    }
+  }
+
+  async listFiles(root, cx) {
+    const r = await exec("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { timeout: 20000 }).catch(() => null);
+    if (r?.code !== 0) return;
+    const paths = [...new Set(r.stdout.split("\0").filter(Boolean))].slice(0, FILES_MAX);
+    this.files = { root, list: prepareFiles(paths) };
+    this.refresh(cx);
+    const cache = (await this.readJson(filesFile())) ?? {};
+    if (JSON.stringify(cache[root]?.paths) === JSON.stringify(paths) && Date.now() - cache[root].at < FILES_FRESH) return;
+    delete cache[root];
+    const kept = Object.fromEntries([...Object.entries(cache).slice(-(FILES_ROOTS - 1)), [root, { at: Date.now(), paths }]]);
+    await exec("mkdir", ["-p", `${appHome()}/data/goto`]).catch(() => null);
+    const before = await readTextFile(filesFile()).catch(() => null);
+    await writeTextFile(filesFile(), JSON.stringify(kept), before).catch(() => null);
   }
 
   // Indexes, rebuilt only when caches load or providers change (never per keystroke): repo name -> every repo
@@ -240,7 +354,14 @@ export default class Goto extends View {
     const ed = editorOf({ marks: info.marks, linked: info.linked, choice: shared("editor.choice"), key: info.common, found: this.editors, extra });
     if (!ed) return null;
     return { id: `edit:${folder}`, tier: 0, score: 0, kind: "editor", icon: "↗", title: `Open ${name} in ${editorName(ed.id, extra)}`, sub: tilde(folder),
-      act: (cx) => this.edit(folder, ed.id, cx) };
+      act: (cx) => this.edit({ dir: folder }, ed.id, cx) };
+  }
+
+  readEditors() {
+    return (this.editorsRead ??= (async () => {
+      const cands = [...candidates(home(), "darwin"), ...candidates(home(), "linux")];
+      this.editors = foundFrom(cands, (await Promise.all(cands.map((c) => readTextFile(c.path).catch(() => null)))).map((x) => x !== null));
+    })());
   }
 
   // Reads what the editor rows wait for, as files (no process): once the installed editors (each app's Info.plist
@@ -252,11 +373,7 @@ export default class Goto extends View {
     const read = (path) => readTextFile(path).catch(() => null);
     for (const [, v] of waiting) v.started = true;
     cx.spawn(async (cx) => {
-      this.editorsRead ??= (async () => {
-        const cands = [...candidates(home(), "darwin"), ...candidates(home(), "linux")];
-        this.editors = foundFrom(cands, (await Promise.all(cands.map((c) => read(c.path)))).map((x) => x !== null));
-      })();
-      await this.editorsRead;
+      await this.readEditors();
       for (const [folder] of waiting) {
         const [there, git, ...got] = await Promise.all([readTextFile(folder).then(() => false, isFolder),
           read(`${folder}/.git`), ...PROJECT_MARKS.map((m) => read(`${folder}/${m === ".idea" ? ".idea/misc.xml" : m}`))]);
@@ -267,8 +384,10 @@ export default class Goto extends View {
   }
 
   // One process; the box says "Opening <Editor> …" until it has returned, then closes. Only a failure is a toast.
-  edit(folder, id, cx) {
-    const extra = this.config.editors ?? [], argv = openArgv(id, this.editors?.[id], { dir: folder }, extra);
+  // target: {dir} a folder, or {file, line} a file.
+  edit(target, id, cx) {
+    const folder = target.dir ?? target.file;
+    const extra = this.config.editors ?? [], argv = openArgv(id, this.editors?.[id], target, extra);
     if (this.busy || !argv) return;
     this.busy = openingLabel(id, extra);
     cx.spawn(async (cx) => {
@@ -280,8 +399,8 @@ export default class Goto extends View {
       if (r.code !== 0) {
         // The folder may have gone since its row was offered: then the editor is not what failed. The editor's sentence
         // is the first one of editor.js failedText; its second one names a link's menu, which this box does not have.
-        const there = await readTextFile(folder).then(() => false, isFolder);
-        notify({ title: `Couldn't open ${tilde(folder)}`, body: there ? `${editorName(id, extra)} could not be started.` : "The folder is no longer there.", level: "error" });
+        const there = await readTextFile(folder).then((t) => Boolean(target.file) && t !== null, isFolder);
+        notify({ title: `Couldn't open ${tilde(folder)}`, body: there ? `${editorName(id, extra)} could not be started.` : `The ${target.file ? "file" : "folder"} is no longer there.`, level: "error" });
         return cx.notify();
       }
       this.close();
@@ -353,15 +472,39 @@ export default class Goto extends View {
 
   refresh(cx) {
     const seen = new Set();
-    this.list = this.compute(this.query.trim()).sort((a, b) => a.tier - b.tier || b.score - a.score).filter((r) => !seen.has(r.id) && seen.add(r.id));
+    const q = this.query.trim();
+    this.list = this.compute(q).sort((a, b) => a.tier - b.tier || b.score - a.score).filter((r) => !seen.has(r.id) && seen.add(r.id));
+    if (!q) this.list = withBack(this.list, this.backRow);
     // Demo only (RECIPE.md, "Demo"): while a demo query is set, the rows' titles go to "goto.demo.rows" for scripts.
     if (typeof shared("goto.demo.query") === "string") {
       const rows = { query: this.query, titles: this.list.map((r) => r.title) };
       if (JSON.stringify(rows) !== JSON.stringify(shared("goto.demo.rows"))) setShared("goto.demo.rows", rows);
     }
+    // Hidden names: what each row draws, worked out here (never in render).
+    this.hidden = namesHidden();
+    if (this.hidden) {
+      const hide = this.hider();
+      for (const r of this.list) {
+        r.shownTitle = CONTENT.has(r.kind) ? hide.exact(r.title) : hide(r.title);
+        r.shownSub = hide(r.sub);
+      }
+    }
     this.fetchPrs(cx);
     this.fetchFolders(cx);
     cx.notify();
+  }
+
+  // The real names around what is shown, for alias.js: spaces and repos, machines, branches, named tabs, owners.
+  hider() {
+    const ss = spaces(), names = [];
+    for (const s of ss) names.push(["project", s.name], ["machine", s.machine], ["branch", s.branch]);
+    for (const p of panes()) names.push(["branch", p.branch]);
+    for (const s of ss) for (const t of s.tabs) if (t.named) names.push(["tab", t.name]);
+    const slugs = [...this.repos.map((r) => r.slug), ...Object.values(this.remote).flatMap((v) => v.slugs), ...fromProviders("repos").map((r) => `${r.owner}/${r.name}`)];
+    for (const r of this.repos) names.push(["project", r.name]);
+    for (const slug of slugs) if (slug) names.push(["project", slug.split("/")[1]]);
+    for (const slug of slugs) if (slug) names.push(["owner", slug.split("/")[0]]);
+    return hider(names.filter(([, n]) => n));
   }
 
   openRow(d, score = 0, hit = null) {
@@ -374,7 +517,16 @@ export default class Goto extends View {
     const urgency = { blocked: 4, done: 3, working: 2 };
     if (!q) {
       const ms = (c) => (!c ? 0 : c < 1e12 ? c * 1000 : c);
-      return docs.filter((d) => d.kind !== "tab").map((d) => this.openRow(d, (urgency[d.status] ?? 0) * 1e13 + (d.kind === "space" ? 0 : ms(d.changed))));
+      // "Back" (the tab you came from, goto.back) is put second in refresh(), after the sort (history.js withBack).
+      const back = step(history(), "back", this.from, tabAlive), [bs, bt] = back ? tabOf(back.to) : [];
+      this.backRow = back ? { id: "back", tier: 0, score: 0, kind: "back", icon: ICON("chevron-left"), title: `Back: ${bs.name} · ${bt.name}`, sub: "where you came from",
+        key: this.keyOf("goto.back"), act: () => { this.close(); travel("back", this.from); } } : null;
+      const rows = [];
+      rows.push(...docs.filter((d) => d.kind !== "tab").map((d) => this.openRow(d, (urgency[d.status] ?? 0) * 1e13 + (d.kind === "space" ? 0 : ms(d.changed)))));
+      // The files opened lately from here, after what is open (newest first).
+      const have = new Set(this.files?.list.map((f) => f.path));
+      this.recentFiles().filter((f) => have.has(f)).slice(0, 3).forEach((f, i) => rows.push(this.fileRow(f, null, 2.5, -i)));
+      return rows;
     }
     const p = parseInput(q), out = [];
     const add = (r) => out.push(r);
@@ -414,6 +566,12 @@ export default class Goto extends View {
     // Handlers see the raw input; for a PR, prRows matches them against its canonical URL too.
     if (p.kind !== "pr") for (const h of matchHandlers([q], fromProviders("handlers"), vars)) add(this.handlerRow(h, 1e5));
 
+    // Files of the shown space's repo: right after what is open when typed like a file, else after the other results.
+    if ((p.kind === "text" || p.kind === "repo") && this.files) {
+      const fq = fileQuery(q), tier = looksLikeFile(q) ? 1.5 : 2.5;
+      for (const r of rankFiles(fq.words, this.files.list, this.recentFiles(), 6)) add(this.fileRow(r.path, fq.line, tier, r.score, r.hits));
+    }
+
     if (p.kind === "text") {
       const hits = rank(q, docs);
       const best = new Map();
@@ -432,7 +590,7 @@ export default class Goto extends View {
       for (const h of rank(q, this.remoteDocs).slice(0, 4)) add({ ...this.cloneRow(h.doc.slug, h.doc.context), score: h.score * 0.6 });
       if (p.name && this.looking.has(p.name.toLowerCase())) add({ id: "looking", tier: 2, score: 0, kind: "repo", spin: true, title: `Looking for "${p.name}" on GitHub…` });
       for (const h of rank(q, this.itemDocs).slice(0, 6)) add({ ...this.openRow(h.doc, h.score * 0.8, h), tier: 2 });
-      for (const h of rank(q, this.cmdDocs).slice(0, 8)) add({ ...h.doc, tier: 2, score: h.score * 0.7, hits: h.hits, sub: h.snippet ?? h.doc.sub });
+      for (const h of rank(q, this.cmdDocs).filter((h) => !(this.otherHide && h.doc.id === "cmd:goto.hide-names")).slice(0, 8)) add({ ...h.doc, tier: 2, score: h.score * 0.7, hits: h.hits, sub: h.snippet ?? h.doc.sub });
       this.askRows(q, docs, hits, add);
       this.agentRows(q, docs, add);
       // A repo name that matches nothing local may be on GitHub (lookup() fills this.remote).
@@ -560,6 +718,34 @@ export default class Goto extends View {
       sub: info.error ? `${url} · ${info.error}` : url, act: (cx) => this.browse(url, cx) });
   }
 
+  recentFiles() { return (this.files && shared("goto.files.recent")?.[this.files.root]) ?? []; }
+
+  fileRow(path, line, tier, score, hits = null) {
+    return { id: `file:${path}`, tier, score, kind: "file", icon: ICON("file-text"), title: path, hits, sub: line ? `line ${line}` : base(this.files.root),
+      act: (cx) => this.openFile(path, line, cx) };
+  }
+
+  // Power Tools' File Editor when it is installed: its request `file-editor.open` for the shown tab, then the tab's
+  // editor pane gets the focus, or one is split in. Else the editor the folder rows use, at the line.
+  openFile(rel, line, cx) {
+    const root = this.files.root, path = `${root}/${rel}`;
+    const all = shared("goto.files.recent") ?? {}, rest = Object.entries(all).filter(([k]) => k !== root).slice(-(RECENT_ROOTS - 1));
+    const recent = Object.fromEntries([...rest, [root, remember(all[root], rel)]]);
+    const tab = this.from?.tab;
+    if (this.fileEditor && tab) {
+      this.close();
+      setShared("goto.files.recent", recent);
+      setShared("file-editor.open", { tab, path, on: null, at: Date.now(), ...(line ? { select: { line, start: 0, end: 0 } } : {}) });
+      const pane = panes().find((p) => p.tab === tab && p.mod === "file-editor");
+      return pane ? run("pane.focus", { pane: pane.pane }) : run("pane.split", { direction: "right", mod: "file-editor", props: { tab } });
+    }
+    const extra = this.config.editors ?? [];
+    const ed = editorOf({ file: rel, found: this.editors ?? {}, choice: shared("editor.choice"), key: `${root}/.git`, extra });
+    if (!ed) return notify({ title: "No editor to open the file", body: "Install VS Code, IntelliJ IDEA, Cursor or Zed, or add one under `editors` in goto.config.json.", level: "error" });
+    setShared("goto.files.recent", recent);
+    this.edit({ file: path, line }, ed.id, cx);
+  }
+
   handlerRow(h, score) {
     return { id: `h:${h.provider}:${h.title}`, tier: 0, score, kind: "handler", icon: ICON("git-compare"), title: h.title, sub: h.subtitle ?? "",
       tag: h.tag, context: h.context ?? null, act: () => this.perform(h.context, h.run) };
@@ -568,6 +754,10 @@ export default class Goto extends View {
   commandDocs() {
     const docs = commands().filter((c) => !c.args.some((a) => a.required)).map((c) => ({ id: `cmd:${c.name}`, kind: "command", title: titleOf(c.name),
       refs: [c.name], text: c.about, sub: c.name, key: this.keyOf(c.name), act: () => { this.close(); run(c.name, {}); } }));
+    // Hide names, unless Power Tools' Hide Names is installed (its palette entry and key toggle the same flag).
+    docs.push({ id: "cmd:goto.hide-names", kind: "command", title: "Hide names / Show names", refs: ["hide", "show", "names", "screenshot", "screen share"],
+      text: "Made-up names for spaces, repos, branches, tabs and machines, for a screenshot or a screen share.", sub: "goto.hide-names",
+      key: this.keyOf("goto.hide-names"), act: () => { this.close(); toggleNames(); } });
     for (const l of layouts()) docs.push({ id: `layout:${l}`, kind: "layout", title: `Layout: ${l}`, refs: ["layout", "look"], sub: "layout.switch",
       key: this.keyOf(`layout.switch:${l}`), act: () => { this.close(); run("layout.switch", { name: l }); } });
     return docs;
@@ -589,6 +779,7 @@ export default class Goto extends View {
   }
 
   focus(d) {
+    if (d.tab !== this.from?.tab) saveHistory(visit(history(), this.from)); // a jump: Back returns here
     if (d.terminal) return this.perform(d.context, [["pane.focus", { terminal: d.terminal }]]);
     if (d.tab) return this.perform(d.context, [["space.select", { id: d.space }], ["tab.select", { id: d.tab }]]);
     this.perform(d.context, [["space.select", { id: d.space }]]);
@@ -681,6 +872,8 @@ export default class Goto extends View {
 
   row(t, r, i, h) {
     const on = i === this.at, st = r.doc?.status && STATUS[r.doc.status];
+    // With names hidden: the made-up title (its letters were matched on the real one, so none are marked) and subtitle.
+    const title = this.hidden ? r.shownTitle ?? r.title : r.title, sub = this.hidden ? r.shownSub ?? r.sub : r.sub;
     const age = r.doc?.changed ? ago(r.doc.changed) : "";
     // The tag: the entry's own, else the hook's label for its context.
     const tag = r.tag ?? (r.context ? h?.labels?.[r.context] ?? r.context : null);
@@ -690,15 +883,21 @@ export default class Goto extends View {
       .on_click((_e, cx) => { this.at = i; this.go(r, cx); })
       .child(this.glyph(t, r, i))
       .child(h_flex().flex_1().min_w(0).gap(8).items_center()
-        .child(this.title(t, r.title, r.hits, on))
-        .when(Boolean(r.sub), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(r.sub))))
+        .child(this.title(t, title, title === r.title ? r.hits : null, on))
+        .when(Boolean(sub), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(sub))))
       .when(Boolean(st), (el) => el.child(div().id(`gt-${i}-status`).flex_none().text_size(11).text_color(t[st[1]]).tooltip("Session status and time since it last changed.").child(age ? `${st[0]} · ${age}` : st[0])))
       .when(Boolean(r.key), (el) => el.child(h_flex().id(`gt-${i}-key`).flex_none().gap(3).tooltip("Keyboard shortcut bound to this command.").accessibility_label(`Shortcut ${r.key}`).children(r.key.split(/-(?=.)/).map((k) => this.chip(t, k)))))
       .when(Boolean(tag), (el) => el.child(this.chip(t, tag, tagColor ? t[tagColor] ?? tagColor : null).id(`gt-${i}-tag`).tooltip("Where this result comes from.")));
   }
 
   render(cx) {
+    if (this.bg) return div();
     const t = theme(), h = hook();
+    // The names flag is read here; a change works the rows out again off the render path.
+    if (namesHidden() !== this.hidden && !this.hideQueued) {
+      this.hideQueued = true;
+      cx.timer.after(0, (cx) => { this.hideQueued = false; this.refresh(cx); });
+    }
     const rows = this.list;
     // An Ask answer arrives through shared state, which re-renders: pick it up off the render path.
     if (this.asked?.loading && shared(shared("goto.ask")?.answer)?.at === this.asked.at && !this.askQueued) {

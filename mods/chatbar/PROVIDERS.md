@@ -107,6 +107,26 @@ Not ready (`ready: false`): the mic is dimmed and its tooltip says what to insta
 The command `chatbar.mic` (keys.json, or `herdr-app do chatbar.mic`) does the same for the front bubble;
 `chatbar.mic:<address>` for that agent's.
 
+## 6. Owed answers: `chatbar.owed`
+
+"Later" on a bubble (or the command `chatbar.later`, `chatbar.later:<address>`) marks an agent you read but still
+owe an answer. The chat bar publishes the marked agents:
+
+```js
+shared("chatbar.owed"); // { t4: { at: 1767000000000 } }  at: when you first put it off (ms)
+```
+
+A mark goes when you answer from the bubble, type in the agent's terminal, the agent works again, or its terminal
+is gone or runs another program (a new session). Read it to list them (Go to can show "Reply to …"); write
+nothing to it. Missing or `null` means the chat bar isn't running.
+
+## 7. Hidden names: `names.hidden`
+
+The chat bar reads shared `names.hidden` (`true` or absent), the key Power Tools' Hide Names sets. While it is
+`true`, bubble headers, the owed lines and the heads' tooltips draw made-up titles, spaces and tags: the same real
+string always gets the same made-up one. Addresses, requests and "Go to" use the real values. The chat bar never
+writes this key.
+
 ## Keys the chat bar writes
 
 | Key | Shape | When |
@@ -114,6 +134,7 @@ The command `chatbar.mic` (keys.json, or `herdr-app do chatbar.mic`) does the sa
 | `chatbar.api` | `{version: 1}` | on start; `null` when the bar's last copy closes (removed, quit) |
 | `chatbar.request` | `null` | after taking a request |
 | `chatbar.closed` | `{<address>: status}` | a bubble closed until its agent's status changes |
+| `chatbar.owed` | `{<address>: {at}}` | when a mark is set or goes; `null` when the bar's copy closes |
 | `goto.providers`, `goto.items.chatbar` | see 4. | on start, and when the list changes (at once, then at most every 5 s) |
 | `dictate.request` | see 5. | the mic is clicked |
 | the hook's `request` | `{context, run, at}` | "Go to" with a context hook |

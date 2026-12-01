@@ -999,6 +999,26 @@ export function renderLine(div, text, spans, c, decorate = null) {
   });
 }
 
+/** runs() cut where marks ([[start, end]…], sorted) begin and end; a piece inside a mark has `mark: true`. */
+export function markRuns(rs, marks) {
+  if (!marks?.length) return rs;
+  const cuts = marks.flat(), out = [];
+  for (const r of rs) {
+    let at = r.start;
+    for (const c of [...cuts.filter((x) => x > r.start && x < r.end), r.end]) {
+      const mid = (at + c) / 2;
+      out.push({ ...r, start: at, end: c, text: r.text.slice(at - r.start, c - r.start), mark: marks.some(([a, b]) => a <= mid && mid < b) });
+      at = c;
+    }
+  }
+  return out;
+}
+/** renderLine with the changed words (marks) on a stronger tint (bg). */
+export function renderMarked(div, text, spans, c, marks, bg) {
+  if (!marks?.length) return renderLine(div, text, spans, c);
+  return markRuns(runs(text, spans, c), marks).map((r) => div().flex_none().whitespace_nowrap().text_color(r.color).when(r.mark, (e) => e.bg(bg)).child(r.text));
+}
+
 /** The clickable span at a UTF-16 offset (or null). For lists that can't hold per-token handlers (gpui virtual lists):
  *  offset = floor((press.x - codeLeft) / charWidth) in a monospaced row. */
 export const refAt = (spans, offset) => spans.find((s) => s.ref && s.start <= offset && offset < s.end) ?? null;

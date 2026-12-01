@@ -3,7 +3,7 @@
 // "Opening …" for three seconds and a toast only when it failed).
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { exec, shared, setShared, readTextFile, openOverlay, home, appHome, notify } from "herdr";
+import { exec, shared, setShared, readTextFile, openOverlay, home, appHome, notify, run, focused, panes } from "herdr";
 import * as E from "./editor.js";
 import { TYPE } from "./views.js";
 import { readConfig } from "./setup-view.js";
@@ -19,7 +19,7 @@ const store = () => (typeof process !== "undefined" && process.versions?.node ? 
 export const setEditors = (list) => { extra = E.extraEditors(list); }; // pr-review.config.json "editors"
 const stored = () => { if (!known) { try { known = JSON.parse(store()?.getItem(KEY) ?? "null"); } catch { known = null; } } return known; };
 export const dryOpened = () => dryRuns;
-export const forgetEditors = () => { known = null; looking = null; asked = false; roots.clear(); reads.clear(); opening.clear(); extra = []; dryRuns = []; try { store()?.removeItem(KEY); } catch { /* none */ } }; // tests
+export const forgetEditors = () => { herdrIn = null; herdrAsk = null; known = null; looking = null; asked = false; roots.clear(); reads.clear(); opening.clear(); extra = []; dryRuns = []; try { store()?.removeItem(KEY); } catch { /* none */ } }; // tests
 
 // Finds the installed editors by reading the files that say so (editor.js candidates): no process. Within a day the
 // remembered answer is taken (force: the menu's "Look for installed editors again", and after an editor could not be started).
@@ -35,6 +35,29 @@ export function lookForEditors(force = false) {
     try { if (Object.keys(known.found).length) store()?.setItem(KEY, JSON.stringify(known)); else store()?.removeItem(KEY); } catch { /* kept in memory */ }
     return known.found;
   })().finally(() => { looking = null; })); // also after a failure: the next ask looks again
+}
+
+// Power Tools' File Editor: installed when its manifest is in this Herdr home's mods (read once per copy of the mod).
+// Until that read is back it counts as not installed. found + {herdr} when it is.
+let herdrIn = null, herdrAsk = null;
+function withHerdr(found, cx = null) {
+  if (herdrIn === null && !herdrAsk) {
+    herdrAsk = readTextFile(`${appHome()}/mods/file-editor/mod.json`).then((x) => { herdrIn = x !== null; }).catch(() => { herdrIn = false; });
+    if (cx) later(cx, () => herdrAsk);
+  }
+  return herdrIn ? { ...(found ?? {}), herdr: { herdr: true } } : found;
+}
+// Opens a file in File Editor as its own Files panel does: back to the layout with the tabs when the review layout is
+// shown, then its shared request file-editor.open {tab, path, on, at, select: {line, start, end}} (the editor takes it
+// within ten seconds, on the tab shown), and the tab's editor focused or split in to the right with {tab}.
+export function openInHerdr(file, line) {
+  if (shared("layout") === (shared("review.layout") ?? "review")) run("layout.switch", { name: shared("review.back") || "main" });
+  const tab = focused()?.tab;
+  if (!tab) return "There is no tab to open File Editor in.";
+  setShared("file-editor.open", { tab, path: file, on: null, at: Date.now(), select: { line: Number.isInteger(line) && line > 0 ? line : 1, start: 0, end: 0 } });
+  const pane = panes().find((p) => p.tab === tab && p.mod === "file-editor");
+  if (pane) run("pane.focus", { pane: pane.pane }); else run("pane.split", { direction: "right", mod: "file-editor", props: { tab } });
+  return null;
 }
 
 // A redraw once something read in the background is there. Herdr's cx is valid only inside the call that got it: the
@@ -68,8 +91,9 @@ export function editorFor(target, cx) {
   if (!root) return null;
   const s = stored(), r = rootInfo(root, cx);
   if (!fresh(s) && !looking && !asked && cx) { asked = true; later(cx, () => lookForEditors().finally(() => { asked = false; })); }
-  if (!s) return null;
-  return E.editorOf({ file: target.file ?? null, marks: r.marks, linked: r.linked, choice: shared(CHOICE), key: r.common, found: s.found, extra, foreign: Boolean(target.foreign) });
+  const found = withHerdr(s?.found ?? null, cx);
+  if (!found) return null;
+  return E.editorOf({ file: target.file ?? null, marks: r.marks, linked: r.linked, choice: shared(CHOICE), key: r.common, found, extra, foreign: Boolean(target.foreign) });
 }
 
 // Why a target has no link at all, or null: a PR that is not trusted never opens a folder, nor a file an editor acts
@@ -102,7 +126,8 @@ export async function openIn(target, id = null) {
   const real = target.foreign ? await foreignFile(target) : null;
   if (target.foreign && !real) return "This PR is not trusted yet, and this path is not a regular file of its checkout (a folder, a link or a submodule are not opened). Read it here.";
   if (target.foreign && id === "idea" && E.buildScript(target.file)) return "This PR is not trusted yet, and IntelliJ IDEA evaluates a build script when it opens one. Open it in another editor, or read it here.";
-  const found = await lookForEditors();
+  const found = withHerdr(await lookForEditors());
+  await herdrAsk;
   await rootRead(target.root); // a folder no link has shown yet: its kind of project and its `.git` first, then the editor
   const use = id ?? editorFor(target, null)?.id;
   // Read before anything starts (also for a click that comes before the mod's own read of its settings): with
@@ -110,6 +135,11 @@ export async function openIn(target, id = null) {
   // of the set: a test home's whole guard), no editor is started; what would have run is kept (dryOpened). A stand-in
   // `open` on the PATH is no guard: exec runs with the login shell's PATH, not the window's.
   const [cfg, mark] = await Promise.all([readConfig(), readTextFile(`${appHome()}/editor.dry-run`).catch(() => null)]), more = cfg.editors ? E.extraEditors(cfg.editors) : extra;
+  if (use === "herdr" && target.file) { // a request to a mod, not a process
+    const file = real ?? E.safeFile(target.root, target.file);
+    if (cfg.dryRun === true || mark !== null) { dryRuns = [...dryRuns.slice(-19), { at: Date.now(), argv: ["file-editor.open", `${file}:${target.line ?? 1}`] }]; notify({ title: "Dry run: File Editor not opened", body: `${file}:${target.line ?? 1}`, level: "info" }); return null; }
+    return openInHerdr(file, target.line ?? null);
+  }
   const argv = use ? E.openArgv(use, found[use], target.file ? { file: real ?? E.safeFile(target.root, target.file), line: target.line ?? null } : { dir: target.root }, more) : null;
   if (!argv) return "No editor to open this in was found.";
   if (cfg.dryRun === true || mark !== null) { dryRuns = [...dryRuns.slice(-19), { at: Date.now(), argv: [argv[0], ...argv[1]] }]; notify({ title: "Dry run: no editor started", body: [argv[0], ...argv[1]].join(" "), level: "info" }); return null; }
@@ -142,7 +172,7 @@ export async function chooseEditor(root, id) {
 // (openEditorMenu), in the commands of the entries that act on its target.
 export function editorMenu(target, token = "") {
   const r = roots.get(target.root) ?? { linked: false };
-  return E.menuItems({ now: editorFor(target, null), found: stored()?.found ?? {}, extra, linked: r.linked, file: target.file ?? null, line: target.line ?? null })
+  return E.menuItems({ now: editorFor(target, null), found: withHerdr(stored()?.found ?? {}), extra, linked: r.linked, file: target.file ?? null, line: target.line ?? null })
     .map((m) => [m.kind === "copy" ? `${m.text} (${m.hint})` : m.hint ? `${m.text} · ${m.hint}` : m.text, false,
       m.kind === "editor" ? `editor-use:${token}:${m.id}` : m.kind === "copy" ? `editor-copy:${token}` : m.kind === "again" ? "editor-look" : "editor-none"]);
 }

@@ -1,6 +1,6 @@
 // Run: node --test test_plugins.mjs
 import assert from "node:assert/strict";
-import { mergeProviders, infoFor, goTo, readRequest, gotoItems, progressLine, publishDelay, GOTO_EVERY } from "./plugins.js";
+import { mergeProviders, infoFor, goTo, readRequest, gotoItems, progressLine, publishDelay, GOTO_EVERY, alias } from "./plugins.js";
 
 const agent = { address: "t4", space: "s1", space_name: "shop", tab_name: "api", title: "✳ Fix login", status: "blocked", program: { name: "Claude Code" } };
 
@@ -60,5 +60,18 @@ assert.equal(infoFor(agent, { progress: { done: 0, total: 0 }, doing: "" }, null
 assert.equal(progressLine({ done: 3, total: 7, eta: 4 }), "3/7 · ~4 min left");
 assert.equal(progressLine({ done: 3, total: 7, eta: null }), "3/7");
 assert.equal(progressLine(null), null);
+
+// Hidden names: made up, the same for the same kind and string (any case, trimmed), different per kind.
+const t = alias("title", "Fix login");
+assert.equal(t, alias("title", "  fix LOGIN "));
+assert.notEqual(t, "Fix login");
+assert.notEqual(alias("space", "shop"), "shop");
+assert.match(alias("space", "shop"), /^[a-z]+(-[a-z]+)?$/);
+assert.notEqual(alias("space", "Fix login"), t);
+assert.equal(typeof alias("tag", "Work"), "string");
+assert.notEqual(alias("tag", "Work"), alias("tag", "Personal"));
+assert.equal(alias("title", ""), "");
+assert.equal(alias("tag", null), null);
+assert.equal(alias("unknown", "x"), "x");
 
 console.log("ok");

@@ -26,7 +26,10 @@ export function extraEditors(list) {
   return (Array.isArray(list) ? list : []).filter((e) => e && /^[A-Za-z0-9_-]{1,40}$/.test(String(e.id ?? "")) && argv(e.folder) && argv(e.file))
     .map((e) => ({ id: e.id, name: String(e.name ?? e.id), label: String(e.name ?? e.id), short: String(e.short ?? e.name ?? e.id).slice(0, 3), folder: e.folder, file: e.file, custom: true }));
 }
-export const allEditors = (extra = []) => [...extraEditors(extra), ...EDITORS.filter((e) => !extraEditors(extra).some((x) => x.id === e.id))];
+// Power Tools' File Editor, a mod inside Herdr (found by its manifest, editor-view.js): files only, opened through its
+// shared request, never a process. found.herdr says it is installed.
+export const HERDR = { id: "herdr", name: "File Editor", label: "File Editor", short: "FE" };
+export const allEditors = (extra = []) => [...extraEditors(extra), HERDR, ...EDITORS.filter((e) => !extraEditors(extra).some((x) => x.id === e.id))];
 const of = (id, extra) => allEditors(extra).find((e) => e.id === id);
 export const editorName = (id, extra = []) => of(id, extra)?.name ?? id;
 
@@ -65,10 +68,10 @@ export function gitLink(text, root) {
 // foreign: a PR that is not trusted, whose build scripts never get IntelliJ (buildScript).
 export function editorOf({ file = null, marks = [], linked = false, choice = null, key = null, found = {}, extra = [], foreign = false } = {}) {
   const noIdea = foreign && buildScript(file);
-  const have = (id) => Boolean(id) && !(noIdea && id === "idea") && (Boolean(found?.[id]) || extraEditors(extra).some((e) => e.id === id));
+  const have = (id) => Boolean(id) && !(noIdea && id === "idea") && !(id === "herdr" && !file) && (Boolean(found?.[id]) || extraEditors(extra).some((e) => e.id === id));
   const picked = choice?.repos?.[key]?.[linked ? "worktree" : "main"];
   const jvm = (marks ?? []).some((m) => PROJECT_MARKS.includes(m));
-  const tries = [[picked, linked ? "chosen for worktrees of this repo" : "chosen for this repo"],
+  const tries = [[picked, linked ? "chosen for worktrees of this repo" : "chosen for this repo"], [file ? "herdr" : null, "File Editor is installed"],
     file ? [JVM_FILE.test(file) ? "idea" : "vscode", JVM_FILE.test(file) ? "suggested: a JVM file" : "suggested: by the file's kind"]
       : linked ? ["vscode", "suggested: a worktree"] : [jvm ? "idea" : "vscode", jvm ? "suggested: a Maven or Gradle project" : "suggested: by the kind of project"],
     [choice?.default, "your default"], ...allEditors(extra).map((e) => [e.id, "the installed one"])];
@@ -148,6 +151,6 @@ export function menuItems({ now = null, found = {}, extra = [], linked = false, 
   const tail = [...(project ? [{ kind: "project", text: "Open the project folder instead", hint: String(project) }] : []),
     ...(file ? [{ kind: "copy", text: "Copy path", hint: `${file.split("/").pop()}${line ? `:${line}` : ""}` }] : []), { kind: "again", text: "Look for installed editors again" }];
   const head = now ? [{ kind: "now", id: now.id, text: `✓ ${editorName(now.id, extra)}`, hint: now.why }] : [], scope = linked ? "worktrees of this repo" : "this repo";
-  const rest = installed(found, extra).filter((e) => e.id !== now?.id).slice(0, Math.max(0, 6 - head.length - tail.length));
+  const rest = installed(found, extra).filter((e) => e.id !== now?.id && (file || e.id !== "herdr")).slice(0, Math.max(0, 6 - head.length - tail.length));
   return [...head, ...rest.map((e) => ({ kind: "editor", id: e.id, text: `Always use ${e.name} for ${scope}`, ...(linked && e.id === "idea" ? { hint: "imports the project and writes .idea/ into the worktree" } : {}) })), ...tail];
 }

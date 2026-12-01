@@ -153,6 +153,119 @@ export function hash(text) {
   return h.toString(16).padStart(8, "0");
 }
 
+// SHA-256 of a text's UTF-8 bytes, hex (FIPS 180-4). Herdr's script runtime has no crypto, and a "Viewed" mark must
+// not be kept by a hash a PR's author could make collide (fileKey).
+const K256 = Array.from({ length: 64 }, (_v, i) => {
+  const primes = []; for (let n = 2; primes.length < 64; n++) if (primes.every((q) => n % q)) primes.push(n);
+  return Math.floor((Math.cbrt(primes[i]) % 1) * 2 ** 32) >>> 0;
+});
+export function sha256(text) {
+  const bytes = [];
+  for (const ch of String(text)) {
+    const c = ch.codePointAt(0);
+    if (c < 0x80) bytes.push(c);
+    else if (c < 0x800) bytes.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+    else if (c < 0x10000) bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    else bytes.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+  }
+  const bits = bytes.length * 8;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  for (let i = 7; i >= 0; i--) bytes.push(Math.floor(bits / 2 ** (8 * i)) & 255);
+  const h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19], w = new Array(64);
+  const rot = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let o = 0; o < bytes.length; o += 64) {
+    for (let i = 0; i < 16; i++) w[i] = (bytes[o + 4 * i] << 24) | (bytes[o + 4 * i + 1] << 16) | (bytes[o + 4 * i + 2] << 8) | bytes[o + 4 * i + 3];
+    for (let i = 16; i < 64; i++) {
+      const s0 = rot(w[i - 15], 7) ^ rot(w[i - 15], 18) ^ (w[i - 15] >>> 3), s1 = rot(w[i - 2], 17) ^ rot(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let [a, b, c, d, e, f, g, k] = h;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (k + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & f) ^ (~e & g)) + K256[i] + w[i]) | 0;
+      const t2 = ((rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      k = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    [a, b, c, d, e, f, g, k].forEach((x, i) => { h[i] = (h[i] + x) | 0; });
+  }
+  return h.map((x) => (x >>> 0).toString(16).padStart(8, "0")).join("");
+}
+
+// ---- changed words
+// The changed line pairs of a diff's rows: in each run of removed lines followed by added lines, the n-th removed
+// with the n-th added. Map row index → its partner's index (both ways).
+export function linePairs(rows) {
+  const out = new Map();
+  for (let i = 0; i < rows.length;) {
+    if (rows[i].kind !== "-") { i++; continue; }
+    let j = i; while (j < rows.length && rows[j].kind === "-") j++;
+    let k = j; while (k < rows.length && rows[k].kind === "+") k++;
+    for (let n = 0; n < Math.min(j - i, k - j); n++) { out.set(i + n, j + n); out.set(j + n, i + n); }
+    i = k;
+  }
+  return out;
+}
+// The words that differ between a removed line and its added partner: [[start, end]…] for each, by an LCS of tokens
+// (words, blanks, an operator as a whole such as === or &&, any other sign alone).
+// Capped (WORD_TOKENS tokens a line, so at most WORD_TOKENS² steps): a longer line, or a pair with no word in common
+// (a line replaced, not edited), gets no marks.
+export const WORD_TOKENS = 120;
+export function wordDiff(a, b) {
+  const tok = (s) => [...String(s).matchAll(/\w+|\s+|[=!<>&|+\-*/%^~?:.]+|[^\w\s]/g)].map((m) => [m[0], m.index]);
+  const x = tok(a), y = tok(b), n = x.length, m = y.length;
+  if (!n || !m || n > WORD_TOKENS || m > WORD_TOKENS) return [[], []];
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i][0] === y[j][0] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const keepX = new Uint8Array(n), keepY = new Uint8Array(m);
+  let common = 0;
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (x[i][0] === y[j][0]) { keepX[i] = keepY[j] = 1; if (/\w/.test(x[i][0])) common++; i++; j++; }
+    else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
+  }
+  if (!common) return [[], []];
+  // Changed tokens as ranges; a blank between two changed tokens joins them; a range of blanks alone is no mark.
+  const ranges = (t, keep) => {
+    const out = [];
+    t.forEach(([s, at], k) => {
+      if (keep[k]) return;
+      const last = out.at(-1), gap = last && t.slice(last.k + 1, k).every(([w], q) => !keep[last.k + 1 + q] || /^\s+$/.test(w));
+      if (last && gap) { last.end = at + s.length; last.k = k; } else out.push({ start: at, end: at + s.length, k });
+    });
+    return out.filter((r) => /\S/.test(String(t === x ? a : b).slice(r.start, r.end))).map((r) => [r.start, r.end]);
+  };
+  return [ranges(x, keepX), ranges(y, keepY)];
+}
+
+// A file's "Viewed" mark is kept by its whole patch: its header (the blob ids on the index line, modes, renames,
+// "Binary files … differ") and every hunk line, with only the hunks' line numbers left out (the function after the
+// second @@ stays), so a push that merely moves the change keeps the mark and any other change to the file drops it.
+// SHA-256, so no crafted change keeps another change's key.
+// A patch over KEY_MOST characters gets no key (null): its mark is not kept over a push, rather than hashed in part.
+export const KEY_MOST = 1000000;
+export const fileKey = (f) => (f?.lines ?? []).reduce((n, l) => n + l.length + 1, 0) > KEY_MOST ? null : sha256((f?.lines ?? []).map((l) => (l.startsWith("@@") ? l.replace(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/, "@@") : l)).join("\n"));
+// The marks that still hold for today's diff: {seen: [path], keys: {path: fileKey}}. Marks saved before marks had
+// keys (keys null) are kept and get today's key; a mark without a key in a save that has keys is not; a path that is no longer in the diff keeps its
+// mark and key (it shows nowhere; a later push may bring it back unchanged).
+// now: the diff's files, or a Map path → fileKey already worked out (review.js does that file by file, between slices).
+export function keepViewed(seen = [], keys = null, now = []) {
+  const keyOf = now instanceof Map ? now : new Map(now.filter((f) => seen.includes(f.path)).map((f) => [f.path, fileKey(f)])), out = [], outKeys = {};
+  for (const p of seen) {
+    const now = keyOf.get(p), was = keys?.[p];
+    if (!keyOf.has(p)) { out.push(p); if (was) outKeys[p] = was; continue; }
+    if (now === null || (keys && was !== now)) continue; // the file's change is another one now (or too big to tell): read it again
+    out.push(p); outKeys[p] = now;
+  }
+  return { seen: out, keys: outKeys };
+}
+
+// V: the first file after `from` (wrapping, from the top when `from` is none of them) that is not viewed; null when
+// every file is.
+export function nextUnviewed(paths, from, seen) {
+  const k = paths.indexOf(from);
+  for (let i = 1; i <= paths.length; i++) { const p = paths[(k + i) % paths.length]; if (!seen.has(p)) return p; }
+  return null;
+}
+
 // Every hunk of a splitPatch result with a stable id (path + its lines without the @@ numbers, so a moved
 // hunk keeps it) and a short alias h1..hn for the model.
 export function hunksOf(files) {
@@ -797,9 +910,44 @@ export function preMergeChecks({ title, rules = [], ctx = null }) {
   const out = [];
   if (title) out.push({ name: "Conventional Commit title", ok: CONVENTIONAL.test(title), why: CONVENTIONAL.test(title) ? title : `"${title}" is not type(scope): subject` });
   for (const r of rules) if (r.status !== "n/a") out.push({ name: r.rule, ok: r.status === "pass", why: r.why, where: r.where, rule: true });
-  for (const c of ctx?.checks ?? []) if (c.bucket !== "skipping") out.push({ name: `CI: ${c.name}`, ok: c.bucket === "pass" ? true : c.bucket === "pending" ? null : false, why: c.bucket, ci: true });
+  for (const c of ctx?.checks ?? []) if (c.bucket !== "skipping") out.push({ name: `CI: ${c.name}`, ok: c.bucket === "pass" ? true : c.bucket === "pending" ? null : false, why: c.bucket, ci: true, link: c.link ?? null });
   if (ctx?.mergeable) out.push({ name: "No merge conflicts", ok: ctx.mergeable === "MERGEABLE" ? true : ctx.mergeable === "CONFLICTING" ? false : null, why: ctx.mergeable.toLowerCase() });
   return out;
+}
+
+// ---- a failed CI check's log
+// A GitHub Actions check's link → {repo, run, job}; null for any other link (GitLab, other CI): those only open.
+export function actionsJob(link) {
+  const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)(?:\/job\/(\d+))?/.exec(String(link ?? ""));
+  return m ? { repo: m[1], run: m[2], job: m[3] ?? null } : null;
+}
+export const CI_LINES = 160, CI_BYTES = 32 * 1024;
+// UTF-8 bytes of a text (Herdr's script runtime has no TextEncoder).
+const utf8Len = (s) => { let n = 0; for (const ch of s) { const c = ch.codePointAt(0); n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; } return n; };
+// `gh run view <run> --log-failed` ("<job>\t<step>\t<time> <text>" per line) for one job: the names of its failed
+// steps and the end of their log, at most CI_LINES lines and CI_BYTES bytes. job: the check's name; when no line
+// names it (a renamed or matrix job), every failed job's lines are taken. {steps, text, cut}.
+export function failedLog(out, job = null) {
+  const rows = String(out ?? "").split("\n").filter((l) => l.trim()).map((l) => {
+    const [j, s = "", ...rest] = l.split("\t");
+    return { job: j, step: s, text: rest.join("\t").replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "") };
+  });
+  const mine = job && rows.some((r) => r.job === job) ? rows.filter((r) => r.job === job) : rows;
+  const steps = [...new Set(mine.map((r) => r.step).filter(Boolean))], lines = [];
+  let bytes = 0;
+  for (let i = mine.length - 1; i >= 0 && lines.length < CI_LINES; i--) {
+    const b = utf8Len(mine[i].text) + 1;
+    if (bytes + b > CI_BYTES && lines.length) break;
+    bytes += b; lines.unshift(mine[i].text);
+  }
+  return { steps, text: lines.join("\n"), cut: lines.length < mine.length };
+}
+// What "Send to agent" sends with a failed check's log: where, which step, the log in a fence no log line can close.
+export function ciPrompt({ pr = null, check, steps = [], text = "", url = null }) {
+  const fence = "`".repeat(Math.max(3, ...[...String(text).matchAll(/`+/g)].map((m) => m[0].length + 1)));
+  return [`${pr ? `PR #${pr.number} "${pr.title}"` : "This branch"}: the CI check "${check}" failed${steps.length ? ` in ${steps.length === 1 ? "the step" : "the steps"} ${steps.map((x) => `"${x}"`).join(", ")}` : ""}.${url ? ` Run: ${url}` : ""}`,
+    `The end of its log:\n${fence}text\n${text}\n${fence}`,
+    "Find the cause in this PR's changes and fix it. Say which change caused it before you edit anything; if the failure is not caused by this PR, say so and change nothing."].join("\n\n");
 }
 
 // What stands between the PR and a merge, most severe first: conflicts, failing CI, failed rules, high/critical
