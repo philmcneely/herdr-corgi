@@ -162,11 +162,16 @@ reloads it on every save.
 ```bash
 ./corgi.py dev goto ~/code/herdr-corgi-goto   # link the live folder to your checkout
 ./corgi.py save goto "fix(goto): rank exact titles first"   # copy live to checkout and commit
-./corgi.py release goto minor                 # tests, leak check, herdr-app check, changelog, tag, push
+./corgi.py release goto minor                 # checks, changelog, a pull request, merge, tag
 ```
 
 `save` refuses when the checkout has other uncommitted changes and never copies the files Herdr generates.
-`release` writes the changelog from your Conventional Commits, shows a summary and asks before it pushes.
+`main` takes no direct pushes. `release` runs the tests, the leak check and `herdr-app check`, writes the changelog
+from your Conventional Commits and the new version on a branch `release/<mod>-vX.Y.Z`, and asks before it goes on.
+Then it opens a pull request, waits for the `check` run, merges it with a merge commit, tags that commit `vX.Y.Z`
+and pushes only the tag; the release workflow publishes the release. `./corgi.py bundle` does the same through a
+`bundle/<date>` branch, without a tag. `--yes` skips the question, `--dry-run` shows the steps, and when a step
+fails corgi stops and prints the rest, with the pull request's link.
 `./corgi.py sync` installs everything in your `corgi.lock`, which is how you restore a setup on a new machine.
 Each repo's CI runs its tests and a leak check on every push; `herdr-app check` needs Herdr's window, so it runs
 on your machine before every release.
