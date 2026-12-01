@@ -10,7 +10,8 @@ Martin reviews the code his agents write by its structure, and I wanted the same
 with a map of what the change does to the architecture, then the change in layers by risk, then security and
 resilience, and it hands what you find back to the agent that wrote the code. The other mods cover the rest of the
 window: they answer agents that wait on you, find what is already open, show work you haven't pushed, take
-dictation, resume sessions after a reboot and count your work time. Everything runs locally and is free. The AI
+dictation, resume sessions after a reboot and count your work time. Accounts keeps work and personal apart in one
+window, and Usage shows where your Claude Code tokens went. Everything runs locally and is free. The AI
 parts run through Claude Code only when you click, and those runs cost money.
 
 <sub>Every picture is the real app in a test window with invented repos, agents and names.</sub>
@@ -48,10 +49,29 @@ Each mod works on its own. Install all of them or only the ones you want.
   only on this machine, and draws a repo's history as a tree.
 - **[Time tracker](https://github.com/saefty/herdr-corgi-timetrack)**: a chip that counts today's work time while you
   or your agents work, and writes each day to an Excel workbook.
-- **[Usage](https://github.com/saefty/herdr-corgi-usage)**: what your Claude Code sessions used, in tokens and dollars,
-  by day, project and kind of work.
-- **[Accounts](https://github.com/saefty/herdr-corgi-accounts)**: All · Blue · Red chips that pick which account's
-  spaces and agents Herdr shows, and tell the other mods which space belongs to which account.
+
+### Accounts
+
+<img src="https://github.com/saefty/herdr-corgi-accounts/raw/main/docs/screenshots/hero.webp" width="100%" alt="Accounts: the All · Blue · Red chips over the sidebar; Blue shows only its two spaces and agents" />
+
+- **[Accounts](https://github.com/saefty/herdr-corgi-accounts)**: keep work and personal, or two clients, apart in
+  one window. Click a chip and Herdr shows only that account's spaces and agents.
+  - You describe your accounts once and say which folders and git remotes belong where. A space you create belongs
+    to the account in view.
+  - Go to, the chat bar, Worktrees and PR review follow the switch. Agents and `gh` start with the account's own
+    Claude config, so each subscription pays for its own work.
+  - A hidden account with an agent waiting for you turns its chip red.
+
+### Usage
+
+<img src="https://github.com/saefty/herdr-corgi-usage/raw/main/docs/screenshots/overview.webp" width="100%" alt="Usage: the last 30 days in one account, total tokens, daily bars by project and the projects list" />
+
+- **[Usage](https://github.com/saefty/herdr-corgi-usage)**: where your Claude Code tokens went, by project, model,
+  session and kind of work, over 24 hours, a month or the year.
+  - One sentence on top says the total and the project that took most of it. Dollars at API list prices appear when
+    ccusage is installed.
+  - It keeps the numbers after Claude Code deletes its transcripts (after 30 days).
+  - With Accounts it shows the account in view, so you see what each subscription used.
 
 ## Limits
 
@@ -92,8 +112,10 @@ If you install more than one mod, they use each other:
 - **Hide names in PR review, Go to and the chat bar:** one switch in Go to, shared as `names.hidden`, draws made-up
   repo, branch, title and space names in all three while you share your screen. Clicks and search still use the real
   ones.
-- **Separate setups, like work and personal:** one small mod of your own tells all of them which space belongs
-  where. Go to switches before it jumps, the chat bar tags each agent, and the time tracker counts only work.
+- **Accounts + everything else:** Go to tags results and switches the view before it jumps, the chat bar tags each
+  agent's bubble, Worktrees lists only the account's checkouts, and PR review shows its pull requests and clones
+  them into the account's folder.
+- **Accounts + Usage:** the usage dialog follows the account in view.
 
 Remove a mod and the rest keep working. If you write mods yourself, [CONVENTIONS.md](CONVENTIONS.md) shows how to
 plug into the same places.
