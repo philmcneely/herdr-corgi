@@ -26,7 +26,10 @@ Each mod works on its own. Install all of them or only the ones you want.
 
 - **[PR review](https://github.com/saefty/herdr-corgi-pr-review)**: the branch's diff in a side panel and a
   full-window review for GitHub and GitLab, with the architecture map, layers by risk, security and resilience, and
-  comments that go back to the PR's agent or out as one review.
+  comments that go back to the PR's agent or out as one review. A spec or ADR pull request gets the same layers and
+  diagrams, so you don't read the whole text to see what it decides.
+
+<img src="https://github.com/saefty/herdr-corgi-pr-review/raw/main/docs/screenshots/adr.webp" width="100%" alt="PR review of an ADR: the Markdown diff, its layer with check questions and findings, the architecture map drawn from the text, and the Overview" />
 
 ### Agents
 
