@@ -1,0 +1,11 @@
+{
+  "name": "accounts",
+  "version": "0.1.0",
+  "requires": {
+    "herdr-app": ">=0.1.16"
+  },
+  "provides": {
+    "accounts-api": 1
+  },
+  "keys": null
+}

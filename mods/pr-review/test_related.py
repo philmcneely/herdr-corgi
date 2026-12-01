@@ -79,3 +79,106 @@ assert calls[0][:3] == ["glab", "api", "projects/g%2Fsub%2Fp/merge_requests/7/pi
 related.glab_state({"hostname": "git.example.org", "repo": "g/p", "number": 7})
 assert all(c[:4] == ["glab", "api", "--hostname", "git.example.org"] for c in calls[2:]), calls  # a self-hosted GitLab
 print("merge request context ok")
+
+# A project's other open MRs: the list, each one's files from its changes endpoint, the 30-day filter, and the
+# overflow path where one changes call fails (that MR has no files, the others keep theirs).
+import datetime as dt  # noqa: E402
+now = dt.datetime.now(dt.timezone.utc)
+old = (now - dt.timedelta(days=40)).isoformat().replace("+00:00", "Z")
+fresh = (now - dt.timedelta(days=2)).isoformat().replace("+00:00", "Z")
+mrs = [
+    {"iid": 7, "title": "ours", "web_url": "https://gitlab.com/g/sub/p/-/merge_requests/7", "source_branch": "feat/a", "target_branch": "main", "updated_at": fresh},
+    {"iid": 8, "title": "theirs", "web_url": "https://gitlab.com/g/sub/p/-/merge_requests/8", "source_branch": "feat/b", "target_branch": "main", "updated_at": fresh},
+    {"iid": 9, "title": "stale", "web_url": "https://gitlab.com/g/sub/p/-/merge_requests/9", "source_branch": "feat/c", "target_branch": "main", "updated_at": old},
+]
+seen = []
+
+
+def fake_mrs(cmd, cwd=None, timeout=120):
+    seen.append((cmd, timeout))
+    if "merge_requests?" in cmd[-1]:
+        return json.dumps(mrs)
+    if cmd[-1].endswith("/merge_requests/8/changes"):
+        return None  # a failed call leaves that MR without files
+    if cmd[-1].endswith("/merge_requests/7/changes"):
+        return json.dumps({"changes": [{"new_path": "src/a.py", "old_path": "src/a.py"}, {"new_path": "src/b.py", "old_path": "src/b.py"}]})
+    return "{}"
+related.run = fake_mrs
+others = related.glab_others({"repo": "g/sub/p", "number": 1})
+assert others == [
+    {"number": 7, "title": "ours", "url": "https://gitlab.com/g/sub/p/-/merge_requests/7", "files": ["src/a.py", "src/b.py"], "branch": "feat/a", "base": "main", "fork": False},
+    {"number": 8, "title": "theirs", "url": "https://gitlab.com/g/sub/p/-/merge_requests/8", "files": [], "branch": "feat/b", "base": "main", "fork": False},
+], others
+list_call = [c for c in seen if "merge_requests?" in c[0][-1]]
+assert list_call[0][0] == ["glab", "api", "projects/g%2Fsub%2Fp/merge_requests?state=opened&per_page=30&order_by=updated_at"], list_call
+assert all(t == 20 for c, t in seen if c[-1].endswith("/changes")), "each changes call is bounded at 20 s"
+assert not any("/merge_requests/9/changes" in c[-1] for c, _ in seen), "an MR older than 30 days is not read"
+# A failed list call leaves the list empty, as a failed gh call does for GitHub.
+related.run = lambda cmd, cwd=None, timeout=120: None
+assert related.glab_others({"repo": "g/sub/p", "number": 1}) == []
+print("merge requests ok")
+
+# The base fetch: two runs on one clone fetch one at a time, and a ref another git process still held is retried.
+# Real files in a temp dir; only the fetch itself is stubbed.
+import os  # noqa: E402
+import pathlib  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+with tempfile.TemporaryDirectory() as d:
+    g = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t", *a], cwd=d, check=True, capture_output=True, text=True,  # noqa: E731
+                                  env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+    g("init", "-q"), pathlib.Path(d, "f.txt").write_text("x\n"), g("add", "."), g("commit", "-qm", "c")
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=d, capture_output=True, text=True).stdout.strip()
+    real = subprocess.run  # related's own git lookups, which run against the temp dir
+    state = {"calls": 0, "live": 0, "most": 0, "fail": (), "delay": 0.15,
+             "stderr": "error: cannot lock ref 'refs/remotes/origin/main': is at 9b81998 but expected 8f09225"}
+
+    def fetch(args, cwd=None, timeout=120, **kw):
+        if args[:3] != ["git", "fetch", "--quiet"]:
+            return real(args, cwd=cwd, timeout=timeout, **kw)
+        state["calls"] += 1
+        state["live"] += 1
+        state["most"] = max(state["most"], state["live"])
+        try:
+            time.sleep(state["delay"])
+            return subprocess.CompletedProcess(args, 128, "", state["stderr"]) if state["calls"] in state["fail"] \
+                else subprocess.CompletedProcess(args, 0, "", "")
+        finally:
+            state["live"] -= 1
+    subprocess.run = fetch
+    try:
+        # Two runs at once: the second waits for the lock, so the fetches never overlap.
+        done = []
+        threads = [threading.Thread(target=lambda: done.append(related.fetch_base(d, "main"))) for _ in range(2)]
+        [t.start() for t in threads], [t.join() for t in threads]
+        assert done == [None, None] and state["most"] == 1 and state["calls"] == 2, (done, state, "the fetches interleaved")
+        assert pathlib.Path(d, ".git", related.LOCK_NAME).exists(), "the lock lives in the clone's git directory"
+
+        # The first fetch loses the ref to another git process: the retry gets it, and the run goes on without a note.
+        state.update(calls=0, fail=(1,))
+        assert related.fetch_base(d, "main") is None and state["calls"] == 2, (state, "a held ref is retried once")
+
+        # Still failing, but origin/main resolves: the run goes on with the last fetch and a note to record.
+        g("update-ref", "refs/remotes/origin/main", head)
+        state.update(calls=0, fail=(1, 2))
+        note = related.fetch_base(d, "main")
+        assert note == "the base could not be refreshed; using the last fetch of origin/main" and state["calls"] == 2, (note, state)
+
+        # Any other git error is not retried; the ref still resolves, so the run continues with the note.
+        state.update(calls=0, fail=(1,), stderr="fatal: couldn't find remote ref main")
+        assert related.fetch_base(d, "main").startswith("the base could not be refreshed") and state["calls"] == 1, state
+
+        # No ref either: the run fails, as it did before there was a retry.
+        g("update-ref", "-d", "refs/remotes/origin/main")
+        state.update(calls=0, fail=(1, 2),
+                     stderr="error: cannot lock ref 'refs/remotes/origin/main': is at 9b81998 but expected 8f09225")
+        try:
+            related.fetch_base(d, "main")
+            raise AssertionError("a base that cannot be fetched and does not exist must fail the run")
+        except RuntimeError as e:
+            assert str(e).startswith("git fetch:") and "cannot lock ref" in str(e) and state["calls"] == 2, (str(e), state)
+    finally:
+        subprocess.run = real
+print("base fetch ok")

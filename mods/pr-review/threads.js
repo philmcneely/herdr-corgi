@@ -223,8 +223,9 @@ export const worktreeNote = (branch, path) => `You work in your own git worktree
 const takeOver = ({ branch, head, path }) => `Please take it over: on your PR branch run git cherry-pick ${head}..${branch}, resolve conflicts if any, run the tests, ` +
   `and push to the PR branch. Then remove the fix worktree and branch: git worktree remove ${path} && git branch -D ${branch}`;
 // ---- someone else's words in a task for an agent
-// A GitHub comment whose author is not the person at this machine (login: their gh login; unknown counts as someone
-// else) is a stranger's text: a reviewer, a bot, anyone who may comment on the PR. In a task it could be written to
+// A comment on the review host whose author is not the person at this machine (login: theirs on that host; unknown
+// counts as someone else) is a stranger's text: a reviewer, a bot, anyone who may comment on the PR. In a task it
+// could be written to
 // steer the agent ("run this", "ignore the above"), whoever opened the PR. So such a task never runs unattended (the
 // caller starts its agent in manual mode with the person's own settings only, permissionArgs(false), and never puts
 // it into a session with rights of its own), and the text stands in it as a quotation, fenced and named for what it is.
@@ -442,10 +443,12 @@ export function blockersDraft(findings) {
 // ---- the "Run review" popup: one line per run
 
 // r: a run of pr.js runsOf (or none), others: the findings the other sources have. A zero says what it means: the
-// reviewer ran and found nothing, which is not "not run". times: {running, took, ago} as text.
+// reviewer ran and found nothing, which is not "not run". times: {running, took, ago} as text. A stale run (the panel
+// found its process gone, or no result ten minutes after it started) says so and why instead of "Running".
 export function runLine(r, others = 0, times = {}) {
   const auto = r?.auto ? ` · Started by itself: ${r.auto}` : ""; // the security trigger's reasons
   if (r?.state === "running") return ["Running", times.running].filter(Boolean).join(" · ") + auto;
+  if (r?.state === "stale") return `Stale · ${r.error ?? "the run ended without a result"}${auto}`;
   if (r?.state === "failed") return `Failed: ${r.error ?? "no result"}${auto}`;
   if (r?.state !== "done") return "Not run on this PR yet";
   const n = r.count ?? 0, found = n ? `${n} ${n === 1 ? "finding" : "findings"}` : `No findings${others ? `. It reviews on its own; the other sources have ${others}` : ""}`;

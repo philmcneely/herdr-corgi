@@ -20,7 +20,8 @@ Earlier versions kept it at <clone>/.worktrees/review: one that is there is used
 anew, never moved and never removed here.
 ponytail: one tree per repo, so two review copies of different PRs of one repo at once take turns; a second tree
 (LRU) when that happens for real.
-Prints {"path", "head", "clone"}; exit 1 with the reason on stderr.
+Prints {"path", "head", "clone", "created"}; `created` is true only when this run made the clone, false when it
+reused one (also with --clone) or worked in --local; exit 1 with the reason on stderr.
 `worktree.py since <checkout> <old> <head> [<path>…]`: what changed from old to head (since_diff), as JSON.
 """
 import json
@@ -50,10 +51,10 @@ def git(*args, cwd=None, timeout=300):
 
 
 class NeedClone(Exception):
-    """No local clone of the repo; `dest` is where --clone would put it."""
-    def __init__(self, dest):
+    """No local clone of the repo; `dest` is where --clone would put it, `roots` the folders that were searched."""
+    def __init__(self, dest, roots=None):
         super().__init__(f"No local clone: {dest}")
-        self.dest = dest
+        self.dest, self.roots = dest, [str(r) for r in (roots or [])]
 
 
 def is_repo(path, owner, repo):
@@ -73,32 +74,33 @@ def find_clone(owner, repo, local=None):
 
 
 def clone_for(owner, repo, clone=False, local=None, hostname=None, gitlab=False):
-    """The clone to work in (find_clone); none: a new one under the first root with clone=True, else NeedClone.
-    GitHub clones through gh (its login); GitLab through git, HTTPS first, then SSH (a private project with no
-    credential helper answers only over SSH)."""
+    """(the clone to work in, whether this run made it) from find_clone; none: a new one under the first root with
+    clone=True, else NeedClone. A clone that was found is never reported as made. GitHub clones through gh (its
+    login); GitLab through git, HTTPS first, then SSH (a private project with no credential helper answers only over
+    SSH)."""
     found = find_clone(owner, repo, local)
     if found:
-        return found
+        return found, False
     base = BASES[0]
     dest = next((p for p in (base / repo, base / f"{owner}-{repo}") if not p.exists()), None)
     if dest is None:
         raise RuntimeError(f"No free folder for {owner}/{repo} under {base}")
     if not clone:
-        raise NeedClone(dest)
+        raise NeedClone(dest, BASES)
     base.mkdir(parents=True, exist_ok=True)
     if not gitlab:
         r = subprocess.run(["gh", "repo", "clone", f"{owner}/{repo}", str(dest), "--", "--filter=blob:none", "--no-checkout"],
                            capture_output=True, text=True, timeout=600)
         if r.returncode != 0:
             raise RuntimeError(f"gh repo clone: {r.stderr.strip()[:300]}")
-        return dest
+        return dest, True
     why = None
     for remote in (f"https://{hostname}/{owner}/{repo}.git", f"git@{hostname}:{owner}/{repo}.git"):
         shutil.rmtree(dest, ignore_errors=True)
         r = subprocess.run(["git", "clone", "--filter=blob:none", "--no-checkout", remote, str(dest)],
                            capture_output=True, text=True, timeout=600)
         if r.returncode == 0:
-            return dest
+            return dest, True
         why = (r.stderr or r.stdout).strip()[:300]
     raise RuntimeError(f"git clone: {why}")
 
@@ -165,7 +167,7 @@ def main(url, clone=False, local=None):
     owner, _, repo = link["repo"].rpartition("/")  # GitLab's nested group stays in owner
     n = link["number"]
     gitlab = link["host"] == host.GITLAB
-    clone = clone_for(owner or link["repo"], repo or link["repo"], clone, local, hostname=link["hostname"], gitlab=gitlab)
+    clone, created = clone_for(owner or link["repo"], repo or link["repo"], clone, local, hostname=link["hostname"], gitlab=gitlab)
     # GitHub publishes a PR's head as refs/pull/<n>/head; GitLab as refs/merge-requests/<n>/head.
     refspec = f"+refs/merge-requests/{n}/head:refs/review/{n}" if gitlab else f"+refs/pull/{n}/head:refs/review/{n}"
     git("fetch", "--quiet", "origin", refspec, cwd=clone)
@@ -182,7 +184,7 @@ def main(url, clone=False, local=None):
         git("worktree", "add", "--quiet", "--detach", str(path), head, cwd=clone)
     path.touch()
     prune(path)
-    print(json.dumps({"path": str(path), "head": head, "clone": str(clone)}))
+    print(json.dumps({"path": str(path), "head": head, "clone": str(clone), "created": created}))
 
 
 if __name__ == "__main__":
@@ -197,7 +199,7 @@ if __name__ == "__main__":
             WORKTREES = pathlib.Path(opt("--worktrees")).expanduser() if opt("--worktrees") else WORKTREES
             main(sys.argv[1], "--clone" in args, opt("--local"))
     except NeedClone as e:
-        print(json.dumps({"need_clone": str(e.dest)}))
+        print(json.dumps({"need_clone": str(e.dest), "roots": e.roots}))
         sys.exit(3)
     except Exception as e:  # noqa: BLE001 - the panel shows the reason
         print(str(e), file=sys.stderr)

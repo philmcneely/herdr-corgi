@@ -46,6 +46,22 @@ assert.equal(isStale(mine, "h1", codeOf(pushed, mine)), false, "same head");
 assert.equal(isStale({ ...mine, head: null }, "h2", codeOf(pushed, mine)), true, "head unknown then: the text decides");
 assert.equal(isStale({ ...mine, code: undefined }, "h2", "x"), false, "an old comment without a record");
 assert.equal(isStale(mine, "h2", undefined), false, "its lines are not in the diff now");
+// A head the host reports against the one a checkout or an analysis was made for.
+assert.equal(pr.headMoved("a1", "a1"), false, "the same head");
+assert.equal(pr.headMoved("a1", "a2"), true, "the PR moved on");
+assert.equal(pr.headMoved(null, "a2"), false, "no PR head: nothing to compare");
+assert.equal(pr.headMoved("a1", null), false, "no checkout head: nothing to compare");
+assert.equal(pr.headMoved(undefined, undefined), false, "neither known");
+assert.equal(pr.headMoved("a1", undefined), false, "a checkout head that is not known yet");
+// A checkout marker whose spawn is gone: but only when it names this job, and past the watchdog unless the copy has
+// no start time at all. A marker inside the watchdog is a checkout still in flight, and one for another job is not
+// this attempt's to clear.
+assert.equal(pr.checkoutAbandoned({ job: "u|h|false", running: "u|h|false", at: 1000, now: 1000 + 1000 }), false, "fresher than the watchdog");
+assert.equal(pr.checkoutAbandoned({ job: "u|h|false", running: "u|h|false", at: 1000, now: 1000 + pr.WATCHDOG }), false, "exactly at the watchdog");
+assert.equal(pr.checkoutAbandoned({ job: "u|h|false", running: "u|h|false", at: 1000, now: 1000 + pr.WATCHDOG + 1 }), true, "older than the watchdog");
+assert.equal(pr.checkoutAbandoned({ job: "u|h|false", running: "u|h|false", now: 999999 }), true, "no start time: an older copy");
+assert.equal(pr.checkoutAbandoned({ job: "u|h|false", running: "u|h|true", at: 1000, now: 999999 }), false, "another job's marker");
+assert.equal(pr.checkoutAbandoned({ job: "u|h|false", at: 1000, now: 999999 }), false, "nothing running");
 
 const review = buildReview({ pr: { number: 7, title: "Fix" }, comments: [{ file: "a.js", ...gone, hunk: "-c", text: "Why removed?" }, { file: "b.js", text: " Name? " }] });
 assert.equal(review, "PR #7 \"Fix\": code review with 2 points. Work through the points one by one: answer questions, make the requested changes. At the end, say briefly per point what you did." +
@@ -433,6 +449,12 @@ console.log("ok");
   assert.deepEqual(parsePrRef("acme/bookshelf#12"), { repo: "acme/bookshelf", number: 12, url: "https://github.com/acme/bookshelf/pull/12" });
   assert.equal(parsePrRef(" https://github.com/o/r.js/pull/7/files ")?.url, "https://github.com/o/r.js/pull/7"); // a tab of the PR page
   assert.equal(parsePrRef("https://github.com/o/r.js/pull/7").repo, "o/r.js");
+  // A merge request link, on any host, names its project (nested groups kept) and its own address.
+  assert.deepEqual(parsePrRef("https://gitlab.com/group/sub/project/-/merge_requests/1508"),
+    { repo: "group/sub/project", number: 1508, url: "https://gitlab.com/group/sub/project/-/merge_requests/1508" });
+  assert.equal(parsePrRef("https://gitlab.com/group/sub/project/-/merge_requests/7/diffs")?.url, "https://gitlab.com/group/sub/project/-/merge_requests/7");
+  assert.equal(parsePrRef("https://git.example.com/g/p/-/merge_requests/9")?.repo, "g/p"); // a self-hosted instance
+  assert.equal(parsePrRef("https://example.com/x"), null);
   assert.equal(parsePrRef("o/r/pull/7#issuecomment-1").number, 7);
   assert.equal(parsePrRef("nope"), null);
   const t = ghTarget({ number: 5, title: "x", url: "https://github.com/o/r/pull/5", author: { login: "kim" }, isDraft: true, headRefOid: "abc", reviewDecision: "" }, { context: "blue", source: "repo" });
@@ -479,16 +501,37 @@ console.log("ok");
   assert.ok(m.findings[0].ids.includes(now.asks[0].findings[0]), "an ask finds its finding through ids");
   assert.deepEqual(findingFacts(m.findings[1]), { impact: null, effect: "", preconditions: [], certainty: null, criteria: [], breaks: null, effort: null, reachable_from: [], reachability: null, introduced_here: null, path_certainty: null, path_why: "", reach_conflict: null });
   // Reviewer runs: the state as written, or derived for an entry from before it was.
-  const runs = runsOf({ a: { busy: true, started: "t" }, b: { at: "t", count: 0 }, c: { error: "boom", at: "t" }, d: { state: "failed", error: "x" }, e: { state: "done", scope: { read: ["a.py"], checked: [], skipped: [] }, at: "t" }, f: {} });
-  assert.deepEqual(Object.values(runs).map((r) => r.state), ["running", "done", "failed", "failed", "done", null]);
-  assert.deepEqual([runs.b.scope, runs.b.error, runs.b.count, runs.e.scope.read, runs.d.error], [null, null, 0, ["a.py"], "x"]);
+  const runs = runsOf({ a: { busy: true, started: "t" }, b: { at: "t", count: 0 }, c: { error: "boom", at: "t" }, d: { state: "failed", error: "x" }, e: { state: "done", scope: { read: ["a.py"], checked: [], skipped: [] }, at: "t" }, f: {}, g: { state: "stale", error: "gone" } });
+  assert.deepEqual(Object.values(runs).map((r) => r.state), ["running", "done", "failed", "failed", "done", null, "stale"]);
+  assert.deepEqual([runs.b.scope, runs.b.error, runs.b.count, runs.e.scope.read, runs.d.error, runs.g.error], [null, null, 0, ["a.py"], "x", "gone"]);
   assert.deepEqual(runsOf(undefined), {});
   console.log("ok analysis fields");
 }
 
+// A run that says running while nothing runs it: its process is gone, or it recorded no pid and started more than ten
+// minutes ago with no result. A young run, or a pid the probe could not check, stays running.
+{
+  const { runIsStale } = await import("./pr.js");
+  const start = "2026-11-27T09:57:00+0100", at = Date.parse(start), now = at + 3600000;
+  const run = (x = {}) => ({ state: "running", started: start, ...x });
+  assert.equal(runIsStale({ run: run({ pid: 41 }), alive: true, now }), false, "alive: running");
+  assert.equal(runIsStale({ run: run({ pid: 41 }), alive: false, now }), "gone", "a recorded pid that is gone");
+  assert.equal(runIsStale({ run: run({ pid: 41 }), alive: undefined, now }), false, "a pid the probe could not check is not judged");
+  assert.equal(runIsStale({ run: run({ pid: "41" }), alive: false, now }), "gone", "a pid written as text");
+  assert.equal(runIsStale({ run: run(), now }), "silent", "no pid and an hour with no result");
+  assert.equal(runIsStale({ run: run({ pid: 41 }), alive: false, now: at + 20000 }), false, "younger than 30 s: running, even with a dead pid");
+  assert.equal(runIsStale({ run: run(), now: at + 20000 }), false, "no pid and young");
+  assert.equal(runIsStale({ run: run(), now: at + 9 * 60000 }), false, "no pid and under ten minutes");
+  for (const state of ["done", "failed", "stale", null]) assert.equal(runIsStale({ run: { state, started: start, pid: 41 }, alive: false, now }), false, `a ${state} run is never stale`);
+  assert.equal(runIsStale({ run: { state: "running", started: "not a date", pid: 41 } }), false, "a start that cannot be read is not judged");
+  assert.equal(runIsStale({ run: undefined, alive: false, now }), false);
+  assert.equal(runIsStale({}), false);
+  console.log("ok stale runs");
+}
+
 {
   // The Overview: the task check as one list, the verdict line, the copied review state, a stacked PR.
-  const { taskList, taskHead, verdictParts, reviewState, certaintyLine, severityTip, componentLine, mergeBlockers, triageOf, doesList, checkGroups, costLine } = await import("./pr.js");
+  const { taskList, taskHead, verdictParts, VERDICT_KEYS, reviewState, certaintyLine, severityTip, componentLine, mergeBlockers, triageOf, doesList, checkGroups, costLine } = await import("./pr.js");
   const f = (id, severity, extra = {}) => ({ id, ids: [id], severity, title: `T ${id}`, file: "a.py", line: 3, security: false, criteria: [], preconditions: [], certainty: null, impact: null, ...extra });
   const asks = [{ id: "c1", text: "one", state: "broken", why: "w1", acceptance: true, findings: ["f1"] }, { id: "c2", text: "two", state: "partly", why: "w2", acceptance: true, findings: [] },
     { id: "c3", text: "three", state: "met", why: "", acceptance: false, findings: [] }, { id: "x1", text: "more", state: "extra", why: "", acceptance: false, findings: [] }];
@@ -519,6 +562,14 @@ console.log("ok");
   assert.equal(verdictParts(taskList(asks, [f("a", "high", { security: true }), f("b", "low", { security: true }), f("c", "low", { security: true })], [], statusOf), {})[0].short, "⛨ 1 high");
   assert.equal(verdictParts(taskList([], [f("a", "low", { security: true }), f("b", "low", { security: true })], [], statusOf), {})[0].short, "⛨ 2");
   assert.deepEqual(verdictParts(list, counts, { failed: 1, toVerify: 2 }).slice(2).map((p) => [p.key, p.text, p.tone]), [["checks", "1 check failed", "plain"], ["verify", "2 fixes to verify", "plain"]]);
+  // VERDICT_KEYS is every key these inputs can emit: the Overview's go map is checked against it (test_smoke), and a
+  // new part must add its key here, so a part without an Overview entry fails in CI instead of in the window.
+  const keysOf = new Set();
+  for (const sec of [0, 1, 2]) for (const crit of [0, 1]) for (const unresolved of [0, 1]) for (const failed of [0, 1]) for (const toVerify of [0, 1]) {
+    const live = [...(sec === 0 ? [] : sec === 1 ? [f("s1", "high", { security: true })] : [f("s1", "high", { security: true }), f("s2", "low", { security: true })]), ...(unresolved ? [f("o1", "low")] : [])];
+    for (const p of verdictParts(taskList(crit ? [asks[2]] : [], live, [], statusOf), { unresolved: unresolved ? 1 : 0, security: sec }, { failed, toVerify })) keysOf.add(p.key);
+  }
+  assert.deepEqual([...keysOf].sort(), [...VERDICT_KEYS].sort(), "VERDICT_KEYS is every key verdictParts can emit");
   assert.equal(certaintyLine(all[0]), "Assumed, not checked · only if no token set and no authorizer");
   assert.equal(certaintyLine(f("x", "low", { certainty: "derived" })), "Derived from the code");
   assert.deepEqual([["The caller passes auth"], ["SQS redelivery"]].map((preconditions) => certaintyLine(f("x", "low", { preconditions }))), ["only if the caller passes auth", "only if SQS redelivery"]);
@@ -564,6 +615,7 @@ console.log("ok");
   assert.deepEqual([nc.areas, nc.assumptions.map((x) => x.id), nc.security], [["personal data"], ["s1"], "no findings"]);
   assert.equal(nc.text, "1 area not checked · 1 assumption · security review: no findings");
   assert.equal(notChecked({}).text, "0 areas not checked · 0 assumptions · security review: not run");
+  assert.equal(notChecked({ runs: { security: { state: "stale", error: "the run's process ended without a result" } } }).text, "0 areas not checked · 0 assumptions · security review: stale");
   // The attack surface in one line; the criteria are not repo rules.
   assert.equal(surfaceLine([{ kind: "route", public: true, opened_by_pr: true }, { kind: "queue", used: false }, { kind: "queue", used: true }], [{ area: "secrets", result: "not_checked" }]), "1 way in, 1 public, 1 opened here · 2 rights, 1 unused · secrets: not checked");
   assert.equal(surfaceLine([], []), null);
@@ -1274,4 +1326,98 @@ console.log("ok");
   assert.deepEqual(pr.wordDiff("foo()", "bar[]"), [[], []], "no word in common: a replaced line");
   assert.deepEqual(pr.wordDiff("a === b", "a == b"), [[[2, 5]], [[2, 4]]], "an operator is one token");
   assert.deepEqual(pr.wordDiff("a ".repeat(200), "b ".repeat(200)), [[], []]);
+}
+// The clone parent a person chose for a repository goes first, ahead of the configured roots (worktree.py's --root
+// order: the first folder is where a new clone goes). The choice is keyed by repo and "~" stays as typed.
+{
+  const { cloneRootsFor } = await import("./pr.js");
+  const configured = ["~/code", "~/work"];
+  assert.deepEqual(cloneRootsFor("acme/bookshelf", {}, configured), ["~/code", "~/work"], "no choice: the configured roots, as they were");
+  assert.deepEqual(cloneRootsFor("acme/bookshelf", { "acme/bookshelf": "~/clones" }, configured), ["~/clones", "~/code", "~/work"], "a choice comes first");
+  assert.deepEqual(cloneRootsFor("acme/bookshelf", { "acme/bookshelf": "~/code", "acme/other": "~/elsewhere" }, ["~/code", "~/code", "~/work"]),
+    ["~/code", "~/work"], "a choice already in the list, and a repeated root, stay once");
+  assert.deepEqual(cloneRootsFor("acme/other", { "acme/bookshelf": "~/clones" }, configured), configured, "another repository's choice is ignored");
+  assert.deepEqual(cloneRootsFor("acme/bookshelf", { "acme/bookshelf": "~/clones" }, []), ["~/clones"], "an empty configured list still takes the choice");
+  assert.deepEqual(cloneRootsFor("acme/bookshelf", { "acme/bookshelf": "~/clones" }), ["~/clones"], "no configured list at all");
+  console.log("ok a chosen clone parent comes first, for its repository only");
+}
+
+// The clones this mod made (pr-data/clones.json): only one the mod created is recorded, a found one refreshes the
+// entry that already names it, and an unrecorded checkout is never written. The list is newest 200.
+{
+  const { clonesDoc, withClone, localDay } = await import("./pr.js");
+  const now = new Date(2026, 10, 26, 10, 30).getTime(), sec = Math.floor(now / 1000);
+  assert.equal(localDay(now), "2026-11-26");
+  assert.equal(localDay(new Date(2026, 0, 3).getTime()), "2026-01-03", "the day and the month are padded");
+  assert.deepEqual(clonesDoc(null), {});
+  assert.deepEqual(clonesDoc(""), {});
+  assert.deepEqual(clonesDoc("[1,2]"), {}, "an array is no registry");
+  assert.deepEqual(clonesDoc("{broken"), {}, "a broken file is no registry");
+  assert.deepEqual(clonesDoc('{"a/b": {"path": "/x"}}'), { "a/b": { path: "/x" } });
+
+  const made = withClone({}, { repo: "acme/bookshelf", path: "/h/code/bookshelf", now, created: true });
+  assert.deepEqual(made, { "acme/bookshelf": { path: "/h/code/bookshelf", at: sec, used: sec } }, "a clone the mod made is recorded, in epoch seconds");
+  const again = withClone(made, { repo: "acme/bookshelf", path: "/h/code/bookshelf", now: now + 86400000, created: false });
+  assert.deepEqual(again["acme/bookshelf"], { path: "/h/code/bookshelf", at: sec, used: sec + 86400 }, "a found clone only refreshes used, and keeps the first at");
+  assert.equal(again["acme/bookshelf"].path, "/h/code/bookshelf");
+  const moved = withClone(made, { repo: "acme/bookshelf", path: "/h/code/bookshelf-2", now: now + 3600000, created: true });
+  assert.deepEqual(moved["acme/bookshelf"], { path: "/h/code/bookshelf-2", at: sec + 3600, used: sec + 3600 }, "a clone made anew starts its at now");
+  const other = withClone(made, { repo: "acme/bookshelf", path: "/h/code/elsewhere", now: now + 3600000, created: false });
+  assert.equal(other, made, "a path the mod did not make and never recorded is not written");
+  const stranger = withClone({}, { repo: "acme/tools", path: "/h/person/tools", now, created: false });
+  assert.deepEqual(stranger, {}, "an unrecorded clone is never added");
+  const known = withClone(made, { repo: "acme/bookshelf", now: now + 60000, created: false });
+  assert.equal(known["acme/bookshelf"].used, sec + 60, "without a path the entry's own path is the one used");
+  assert.equal(withClone(made, { repo: "acme/bookshelf", now, created: true }), made, "created without a path records nothing");
+  assert.equal(withClone(made, { repo: "", path: "/x", now, created: true }), made, "no repository, no entry");
+  const untimed = withClone({ "a/b": { path: "/h/code/b" } }, { repo: "a/b", path: "/h/code/b", now, created: false });
+  assert.deepEqual(untimed["a/b"], { path: "/h/code/b", used: sec }, "an entry from before keeps what it had, and gets its use");
+
+  const many = Object.fromEntries(Array.from({ length: 201 }, (_x, i) => [`r${i}`, { path: `/c/${i}`, at: i, used: i }]));
+  const bound = withClone(many, { repo: "new/repo", path: "/c/new", now, created: true });
+  assert.equal(Object.keys(bound).length, 200, "the registry keeps 200 repositories");
+  assert.equal(bound.r0 ?? null, null, "the least recently used goes");
+  assert.deepEqual(Object.keys(bound).slice(0, 2), ["new/repo", "r200"], "the newest comes first");
+  console.log("ok the clone registry records only what this mod made, and refreshes what it did");
+}
+
+// `cleanup.py check` and `apply` as rows and as the note after a pass: the script decides, the panel shows it.
+{
+  const { cleanupCandidates, cleanupLine, cleanupRemoved, cleanupNote, cleanupDoc, cleanupDone, cleanupDoneDoc } = await import("./pr.js");
+  const check = JSON.stringify({ max_age: 30, candidates: [
+    { repo: "acme/bookshelf", path: "/h/code/bookshelf", used: 1795000000, days: 42.3, size: 188743680, eligible: true, why: "" },
+    { repo: "acme/tools", path: "/h/code/tools", used: 1795500000, days: 6.4, size: 1048576, eligible: false, why: "The repository still has an open pull request." }] });
+  const rows = cleanupCandidates(check);
+  assert.deepEqual(rows, [
+    { repo: "acme/bookshelf", path: "/h/code/bookshelf", days: 42.3, mb: 188.74368, eligible: true, why: null },
+    { repo: "acme/tools", path: "/h/code/tools", days: 6.4, mb: 1.048576, eligible: false, why: "The repository still has an open pull request." }]);
+  assert.equal(cleanupLine(rows[0]), "acme/bookshelf · /h/code/bookshelf · 42 days · 189 MB");
+  assert.equal(cleanupLine(rows[0], (p) => p.replace("/h", "~")), "acme/bookshelf · ~/code/bookshelf · 42 days · 189 MB", "a path is shortened for the person");
+  assert.equal(cleanupLine({ repo: "a/b", path: "/x", days: 1, mb: 0.4 }), "a/b · /x · 1 day · 1 MB", "one day, and no zero MB");
+  assert.equal(cleanupLine({ repo: "a/b" }), "a/b", "a row with only its repository still reads");
+  assert.deepEqual(cleanupCandidates("not json"), [], "an answer the app cannot read is an empty list");
+  assert.deepEqual(cleanupCandidates('{"candidates": null}'), []);
+  assert.deepEqual(cleanupCandidates('{"candidates": [{"path": "/x", "eligible": true}]}'), [], "a candidate with no repository is not one");
+  assert.deepEqual(cleanupCandidates(JSON.stringify([{ repo: "a/b", path: "/x", why: "The folder is gone." }]))[0].eligible, false, "a why with no eligible flag keeps the clone");
+  assert.deepEqual(cleanupCandidates(JSON.stringify([{ repo: "a/b", path: "/x" }]))[0].eligible, true, "no why and no flag: the script did not object");
+
+  const apply = JSON.stringify({ removed: [{ repo: "acme/bookshelf", path: "/h/code/bookshelf" }], kept: [{ repo: "acme/tools", path: "/h/code/tools", why: "x" }] });
+  assert.deepEqual(cleanupRemoved(apply), { removed: [{ repo: "acme/bookshelf", path: "/h/code/bookshelf" }], count: 1 });
+  assert.deepEqual(cleanupRemoved('{"removed": 2, "repos": ["a/b", "c/d"]}'), { removed: [{ repo: "a/b", path: null }, { repo: "c/d", path: null }], count: 2 });
+  assert.deepEqual(cleanupRemoved(""), { removed: [], count: 0 }, "an answer the app cannot read removed nothing it can name");
+  assert.deepEqual(cleanupRemoved(JSON.stringify([{ repo: "a/b" }, "c/d", {}])), { removed: [{ repo: "a/b", path: null }, { repo: "c/d", path: null }], count: 2 });
+  assert.equal(cleanupNote({ removed: [], count: 0 }), null, "nothing removed: the panel says nothing");
+  assert.equal(cleanupNote(cleanupRemoved(apply)), "Removed 1 old clone: acme/bookshelf.");
+  assert.equal(cleanupNote({ removed: [{ repo: "a/b" }, { repo: "c/d" }], count: 2 }), "Removed 2 old clones: a/b, c/d.");
+  const many = { removed: Array.from({ length: 9 }, (_x, i) => ({ repo: `o/r${i}` })), count: 9 };
+  assert.equal(cleanupNote(many), "Removed 9 old clones: o/r0, o/r1, o/r2, o/r3, o/r4, o/r5 and others.", "the note names a few, then says there are more");
+
+  assert.deepEqual(cleanupDoc('{"day": "2026-11-25"}'), { day: "2026-11-25" });
+  assert.equal(cleanupDone({ day: "2026-11-26" }, "2026-11-26"), true, "the pass ran today");
+  assert.equal(cleanupDone({ claim: "2026-11-26" }, "2026-11-26"), true, "another copy claimed today");
+  assert.equal(cleanupDone({ day: "2026-11-25" }, "2026-11-26"), false);
+  assert.equal(cleanupDone({}, ""), false);
+  assert.deepEqual(cleanupDoneDoc({ claim: "2026-11-26", other: 1 }, "2026-11-26", { removed: [{ repo: "a/b" }, { repo: "c/d" }], count: 2 }, 5000),
+    { claim: "2026-11-26", other: 1, day: "2026-11-26", at: 5000, removed: 2, repos: ["a/b", "c/d"] }, "today is done, with what it removed");
+  console.log("ok cleanup.py's list and apply as rows, and the one sentence after a pass");
 }
