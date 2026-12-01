@@ -227,6 +227,18 @@ def git(*args, cwd=None, check=True):
     return p.stdout
 
 
+def gh(*args, cwd=None, timeout=None):
+    try:
+        p = subprocess.run(["gh", *map(str, args)], cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        raise Fail("gh is not installed")
+    except subprocess.TimeoutExpired:
+        raise Fail(f"gh {' '.join(map(str, args[:2]))} timed out after {timeout}s")
+    if p.returncode:
+        raise Fail("\n".join(filter(None, [p.stdout.strip(), p.stderr.strip()])) or f"gh {args[0]} failed")
+    return p.stdout
+
+
 def clone_dir(url):
     return state_dir() / "repos" / re.sub(r"\.git$", "", url.rstrip("/").rsplit("/", 1)[-1])
 
@@ -992,8 +1004,15 @@ def bundle_files(src, entry):
 
 def cmd_bundle(a):
     """Copies every mod in mods.json except corgi into <repo>/mods/<mod>/ at its latest tag and records
-    where each came from in bundle.json. The mod repos stay the source; these copies are for herdr.dev."""
+    where each came from in bundle.json. The mod repos stay the source; these copies are for herdr.dev.
+    In a checkout with an origin (unless --no-pr) the copies go in through a merged PR from bundle/<date>."""
     out, record = Path(a.repo or HERE), {}
+    pr = not a.no_pr and (out / ".git").exists() and bool(git("-C", out, "remote", "get-url", "origin", check=False).strip())
+    old = load_json(out / "bundle.json", {})
+    pr_branch = f"bundle/{time.strftime('%Y-%m-%d')}"
+    if pr:
+        refuse_dirty(out)
+        sync_main(out, a.dry_run)
     for name, entry in load_manifest().items():
         if name == "corgi":
             continue
@@ -1016,11 +1035,30 @@ def cmd_bundle(a):
             (dest / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src / rel, dest / rel)
         (dest / "BUNDLED.md").write_text(BUNDLED.format(url=url, ref=ref, sha=commit))
+    changed = [f"{n} {r['tag'][1:] if r['tag'] else r['sha'][:7]}" for n, r in record.items() if old.get(n) != r]
+    title = "feat(bundle): " + (", ".join(changed) or "re-bundle")
+    body = "".join(f"- {n}: {r['tag'] or 'untagged'} ({r['sha'][:7]})\n" for n, r in record.items())
     if a.dry_run:
+        if pr:
+            print(f"plan: branch {pr_branch} from origin/main, commit \"{title}\", then:")
+            ship(out, pr_branch, title, body, run=False)
         print("(dry run: nothing changed)")
-    else:
-        save_json(out / "bundle.json", record)
-    return 0
+        return 0
+    save_json(out / "bundle.json", record)
+    if not pr:
+        return 0
+    if not git("-C", out, "status", "--porcelain").strip():
+        print("nothing to bundle: mods/ and bundle.json already match the releases")
+        return 0
+    git("-C", out, "switch", "-q", "-c", pr_branch)
+    git("-C", out, "add", "-A", "--", "mods", "bundle.json")
+    git("-C", out, "commit", "-q", "-m", title)
+    print(f"committed \"{title}\" on {pr_branch} in {out}")
+    if not (a.yes or ask(f"Push {pr_branch}, open a PR and merge it once `check` passes? [y/N] ")):
+        print(f"not pushed; the commit is on {pr_branch}. To finish by hand:")
+        ship(out, pr_branch, title, body, run=False)
+        return 0
+    return 0 if ship(out, pr_branch, title, body) else 1
 
 
 # --- author flow: dev / save / release ------------------------------------------------------
@@ -1037,6 +1075,94 @@ def refuse_dirty(co):
     if lines:
         raise Fail(f"{co} has uncommitted changes; commit or stash them first:\n" +
                    "\n".join(f"  {line}" for line in lines))
+
+
+def sync_main(co, dry_run=False):
+    """Fetch origin; refuse unless co is on main with no commit that origin/main lacks; fast-forward main."""
+    git("-C", co, "fetch", "-q", "--tags", "origin")
+    if git("-C", co, "symbolic-ref", "-q", "--short", "HEAD", check=False).strip() != "main":
+        raise Fail(f"{co} is not on main; switch to main first")
+    ahead = int(git("-C", co, "rev-list", "--count", "origin/main..HEAD"))
+    if ahead:
+        raise Fail(f"{co}: main has {ahead} commit(s) that origin/main lacks. main takes no direct pushes: move them "
+                   "to a branch and open a PR, then try again")
+    behind = int(git("-C", co, "rev-list", "--count", "HEAD..origin/main"))
+    if behind and not dry_run:
+        git("-C", co, "merge", "-q", "--ff-only", "origin/main")
+    if behind:
+        print(f"{co}: {'would fast-forward' if dry_run else 'fast-forwarded'} main {behind} commit(s) to origin/main")
+
+
+CHECK_TIMEOUT = 30 * 60  # ponytail: fixed; make it a config key if a repo's check ever takes longer
+
+
+def ship(co, branch, title, body, tag=None, run=True):
+    """Push branch, open a PR to main, wait for its checks, merge it with a merge commit (authors stay), then tag
+    the merge commit (tag pushed alone) and fast-forward main. Stops at the first failure and prints the rest as
+    commands; never forces. run=False only prints them. True when everything went through."""
+    q, c, st = shlex.quote, shlex.quote(str(co)), {"pr": branch, "merge": None}
+
+    def open_pr():
+        st["pr"] = gh("pr", "create", "--base", "main", "--head", branch, "--title", title, "--body", body,
+                      cwd=co).strip().splitlines()[-1]
+        print(f"  {st['pr']}")
+
+    def wait_checks():
+        for _ in range(12):  # checks show up a few seconds after the PR opens
+            try:
+                return gh("pr", "checks", st["pr"], "--watch", cwd=co, timeout=CHECK_TIMEOUT)
+            except Fail as e:
+                if "no checks reported" not in str(e):
+                    raise
+                time.sleep(5)
+        raise Fail("no checks reported on the PR after a minute")
+
+    def find_merge():
+        git("-C", co, "fetch", "-q", "origin")
+        for line in git("-C", co, "log", "--first-parent", "--merges", "-n", "50", "--format=%H %P", "origin/main").splitlines():
+            h, *parents = line.split()
+            if parents[1:2] == [st["head"]]:
+                st["merge"] = h
+                return
+        raise Fail(f"no merge commit of {branch} on origin/main")
+
+    steps = [
+        ("push the branch", lambda: f"git -C {c} push -u origin {q(branch)}",
+         lambda: git("-C", co, "push", "-q", "-u", "origin", branch)),
+        ("open the PR", lambda: f"(cd {c} && gh pr create --base main --head {q(branch)} --title {q(title)} --body {q(body)})",
+         open_pr),
+        ("wait for the PR's checks", lambda: f"(cd {c} && gh pr checks {q(st['pr'])} --watch)", wait_checks),
+        ("merge the PR", lambda: f"(cd {c} && gh pr merge {q(st['pr'])} --merge --delete-branch)",
+         lambda: gh("pr", "merge", st["pr"], "--merge", "--delete-branch", cwd=co)),
+    ]
+    if tag:
+        steps += [
+            (f"tag the merge commit {tag}",
+             lambda: f"git -C {c} fetch origin && git -C {c} tag -a {tag} -m {tag} {st['merge'] or 'origin/main'}"
+                     + ("" if st["merge"] else "  # the PR's merge commit"),
+             lambda: (find_merge(), git("-C", co, "tag", "-a", tag, "-m", tag, st["merge"]))),
+            (f"push the tag {tag}", lambda: f"git -C {c} push origin refs/tags/{tag}",
+             lambda: git("-C", co, "push", "-q", "origin", f"refs/tags/{tag}")),
+        ]
+    steps.append(("fast-forward main", lambda: f"git -C {c} switch main && git -C {c} merge --ff-only origin/main",
+                  lambda: (git("-C", co, "fetch", "-q", "origin"), git("-C", co, "switch", "-q", "main"),
+                           git("-C", co, "merge", "-q", "--ff-only", "origin/main"),
+                           git("-C", co, "branch", "-q", "-d", branch, check=False))))
+    if run:
+        st["head"] = git("-C", co, "rev-parse", branch).strip()  # gh pr merge may delete the local branch
+    for i, (what, cmd, fn) in enumerate(steps):
+        if not run:
+            print(f"  {cmd()}")
+            continue
+        print(f"- {what}")
+        try:
+            fn()
+        except Fail as e:
+            print(f"stopped: could not {what}:\n{e}\nNothing was forced. To go on by hand:")
+            for _, rest, _ in steps[i:]:
+                print(f"  {rest()}")
+            return False
+    return run
 
 
 def leak_patterns():
@@ -1182,6 +1308,7 @@ def cmd_release(a):
     installed, lock = load_state()
     co = checkout_of(a.mod, lock)
     refuse_dirty(co)
+    sync_main(co, a.dry_run)  # the checks below run on what gets released
     try:
         manifest = load_manifest()
     except Fail:
@@ -1205,7 +1332,7 @@ def cmd_release(a):
         print("\n".join(problems) + f"\n{a.mod}: not released")
         return 1
     last = git("-C", co, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", check=False).strip()
-    subjects = drop_reverted([s for s in git("-C", co, "log", "--reverse", "--format=%s", f"{last}..HEAD" if last else "HEAD")
+    subjects = drop_reverted([s for s in git("-C", co, "log", "--reverse", "--no-merges", "--format=%s", f"{last}..HEAD" if last else "HEAD")
                               .splitlines() if not s.startswith("chore(release)")])
     if not subjects:
         print(f"{a.mod}: no commits since {last or 'the start'}, nothing to release")
@@ -1216,9 +1343,13 @@ def cmd_release(a):
     new = bump(cur, a.part)
     section = changelog_section(new, subjects)
     print(f"{a.mod}: {cur} -> {new}\n\n{section}")
+    branch, title, tag = f"release/{a.mod}-v{new}", f"chore(release): {a.mod} {new}", f"v{new}"
     if a.dry_run:
+        print(f"plan: branch {branch} from origin/main, commit CHANGELOG.md and corgi.json, then:")
+        ship(co, branch, title, section, tag, run=False)
         print("(dry run: nothing changed)")
         return 0
+    git("-C", co, "switch", "-q", "-c", branch)
     log_path = co / "CHANGELOG.md"
     text = (read(log_path) or b"# Changelog\n").decode()
     i = text.find("\n## ")
@@ -1229,16 +1360,17 @@ def cmd_release(a):
     shutil.copy2(meta_path, live / "corgi.json")  # the live folder stays equal to the checkout
     git("-C", co, "add", "-A")
     git("-C", co, "commit", "-q", "-m", f"chore(release): v{new}")
-    git("-C", co, "tag", "-a", f"v{new}", "-m", f"v{new}")
     src = source(a.mod, entry, dev=co)
     record(installed, lock, src, hashes(src.dir), cur)
     save_state(installed, lock)
-    print(f"{a.mod}: committed and tagged v{new} in {co}")
-    if a.yes or ask(f"Push {co.name} and tag v{new} to origin? [y/N] "):
-        git("-C", co, "push", "-q", "--follow-tags", "origin", "HEAD")
-        print("pushed; the release workflow publishes the GitHub release")
-    else:
-        print(f"not pushed; later: git -C {shlex.quote(str(co))} push --follow-tags origin HEAD")
+    print(f"{a.mod}: committed v{new} on {branch} in {co}")
+    if not (a.yes or ask(f"Push {branch}, open a PR, merge it once `check` passes and tag {tag}? [y/N] ")):
+        print(f"not pushed; the release commit is on {branch}. To finish by hand:")
+        ship(co, branch, title, section, tag, run=False)
+        return 0
+    if not ship(co, branch, title, section, tag):
+        return 1
+    print(f"released {tag}; the release workflow publishes the GitHub release")
     return 0
 
 
@@ -1435,14 +1567,16 @@ def main(argv=None):
     s.add_argument("message", help="a Conventional Commit message, e.g. 'feat: fuzzy titles'")
     s.set_defaults(func=cmd_save)
 
-    s = sub.add_parser("release", parents=[dry], help="changelog, version bump, tag, push (asks first)")
+    s = sub.add_parser("release", parents=[dry], help="changelog, version bump, PR, merge, tag (asks first)")
     s.add_argument("mod")
     s.add_argument("part", choices=["major", "minor", "patch"])
-    s.add_argument("--yes", action="store_true", help="push without asking")
+    s.add_argument("--yes", action="store_true", help="push, open and merge the PR and tag without asking")
     s.set_defaults(func=cmd_release)
 
-    s = sub.add_parser("bundle", parents=[dry], help="copy the released mods into this repo for herdr.dev")
+    s = sub.add_parser("bundle", parents=[dry], help="copy the released mods into this repo for herdr.dev (via a PR)")
     s.add_argument("repo", nargs="?", help="the herdr-corgi checkout to write into (default: this one)")
+    s.add_argument("--no-pr", action="store_true", help="only write the files, even into a checkout with an origin")
+    s.add_argument("--yes", action="store_true", help="push, open and merge the PR without asking")
     s.set_defaults(func=cmd_bundle)
 
     s = sub.add_parser("doctor", help="check herdr-app, git, gh, python3 and each mod's requires")

@@ -109,6 +109,32 @@ class Base(unittest.TestCase):
     def live(self, name):
         return self.app / "mods" / name
 
+    def fake_gh(self, fail=None):
+        """Stands in for gh: records calls; `pr merge` merges the PR branch into main on the bare remote with a merge
+        commit and deletes the branch, as GitHub does. fail: the (cmd, subcmd) that fails instead."""
+        self.gh_calls, n = [], [0]
+
+        def gh(*args, cwd=None, timeout=None):
+            args = [str(x) for x in args]
+            self.gh_calls.append(args)
+            if fail and tuple(args[:2]) == fail:
+                raise corgi.Fail(f"gh {' '.join(fail)}: X check failed")
+            if args[:2] == ["pr", "create"]:
+                self.pr_branch = args[args.index("--head") + 1]
+                return "Creating pull request\nhttps://github.test/o/r/pull/7\n"
+            if args[:2] == ["pr", "merge"]:
+                n[0] += 1
+                m = self.tmp / f"merger{n[0]}"
+                git(self.tmp, "clone", "-q", git(cwd, "remote", "get-url", "origin").strip(), m)
+                git(m, "merge", "-q", "--no-ff", f"origin/{self.pr_branch}", "-m", f"Merge pull request #7 from o/{self.pr_branch}")
+                git(m, "push", "-q", "origin", "main")
+                git(m, "push", "-q", "origin", "--delete", self.pr_branch)
+            return ""
+
+        patcher = mock.patch.object(corgi, "gh", gh)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
 
 GOTO = {"mod.json": '{"place": "none"}\n', "main.js": "export default 1\n", "lib/util.js": "a\nb\nc\nd\ne\nf\ng\n"}
 
@@ -734,13 +760,17 @@ class B4Dev(Base):
         code, out = self.run_cli("status", "--json")
         self.assertEqual(json.loads(out)["mods"]["goto"]["changed"], [])
 
-    def commits(self, *subjects):
+    def commits(self, *subjects, push=True):
+        """Commits on main; pushed (as if merged through PRs) unless push=False."""
         for i, s in enumerate(subjects):
             write(self.co / f"mods/goto/f{i}.js", s)
             git(self.co, "add", "-A")
             git(self.co, "commit", "-q", "-m", s)
+        if push:
+            git(self.co, "push", "-q", "--no-verify", "origin", "main")
 
     def test_release_builds_changelog_bumps_minor_and_does_not_push_when_declined(self):
+        self.fake_gh()
         self.commits("feat(match): fuzzy titles", "fix: crash on empty list", "docs: typo")
         self.answers = [False]
         code, out = self.run_cli("release", "goto", "minor")
@@ -754,22 +784,82 @@ class B4Dev(Base):
         self.assertEqual(json.loads((self.co / "mods/goto/corgi.json").read_text())["version"], "0.2.0")
         self.assertEqual(json.loads((self.live("goto") / "corgi.json").read_text())["version"], "0.2.0")
         self.assertEqual(git(self.co, "log", "-1", "--format=%s").strip(), "chore(release): v0.2.0")
-        self.assertIn("v0.2.0", git(self.co, "tag"))
-        self.assertNotIn("v0.2.0", git(self.bare, "tag"))
+        self.assertEqual(git(self.co, "branch", "--show-current").strip(), "release/goto-v0.2.0")
+        self.assertNotIn("v0.2.0", git(self.co, "tag"))  # the tag goes on the merge commit, after the PR
+        self.assertNotIn("release/", git(self.bare, "branch"))
+        self.assertEqual(self.gh_calls, [])
+        self.assertIn("gh pr create --base main --head release/goto-v0.2.0 --title 'chore(release): goto 0.2.0'", out)
         self.assertEqual(self.lock()["goto"]["version"], "0.2.0")
 
-    def test_release_yes_pushes_tag(self):
+    def test_release_dry_run_prints_the_plan(self):
+        self.fake_gh()
         self.commits("fix: one")
+        code, out = self.run_cli("release", "goto", "patch", "--dry-run")
+        self.assertEqual(code, 0, out)
+        for step in ("push -u origin release/goto-v0.1.1", "gh pr checks", "--merge --delete-branch",
+                     "tag -a v0.1.1", "push origin refs/tags/v0.1.1", "merge --ff-only origin/main"):
+            self.assertIn(step, out)
+        self.assertEqual(self.gh_calls, [])
+        self.assertEqual(git(self.co, "branch", "--show-current").strip(), "main")
+        self.assertEqual(git(self.co, "status", "--porcelain"), "")
+
+    def test_release_yes_goes_through_a_merged_pr_and_tags_the_merge_commit(self):
+        self.fake_gh()
+        # merged by someone else: the local main is behind and gets fast-forwarded first
+        write(self.work / "mods/goto/x.js", "x")
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-q", "-m", "fix: one")
+        git(self.work, "push", "-q", "origin", "main")
         code, out = self.run_cli("release", "goto", "patch", "--yes")
         self.assertEqual(code, 0, out)
-        self.assertIn("v0.1.1", git(self.bare, "tag"))
+        self.assertEqual([c[:2] for c in self.gh_calls], [["pr", "create"], ["pr", "checks"], ["pr", "merge"]])
+        create = self.gh_calls[0]
+        self.assertEqual(create[create.index("--title") + 1], "chore(release): goto 0.1.1")
+        self.assertIn("## 0.1.1", create[create.index("--body") + 1])
+        self.assertIn("- one", create[create.index("--body") + 1])
+        self.assertEqual(self.gh_calls[1], ["pr", "checks", "https://github.test/o/r/pull/7", "--watch"])
+        self.assertEqual(self.gh_calls[2][3:], ["--merge", "--delete-branch"])
+        tagged = git(self.bare, "rev-parse", "v0.1.1^{commit}").strip()
+        self.assertEqual(tagged, git(self.bare, "rev-parse", "main").strip())
+        self.assertEqual(git(self.bare, "cat-file", "-t", "v0.1.1").strip(), "tag")  # annotated
+        self.assertEqual(git(self.bare, "log", "-1", "--format=%s", f"{tagged}^2").strip(), "chore(release): v0.1.1")
+        self.assertNotIn("release/", git(self.bare, "branch"))
+        self.assertEqual(git(self.co, "branch", "--show-current").strip(), "main")
+        self.assertEqual(git(self.co, "rev-parse", "HEAD"), git(self.co, "rev-parse", "origin/main"))
+        self.assertNotIn("release/", git(self.co, "branch"))
+        self.assertIn("released v0.1.1", out)
+
+    def test_release_stops_when_the_check_fails_and_says_how_to_go_on(self):
+        self.fake_gh(fail=("pr", "checks"))
+        self.commits("fix: one")
+        code, out = self.run_cli("release", "goto", "patch", "--yes")
+        self.assertEqual(code, 1, out)
+        self.assertIn("stopped: could not wait for the PR's checks", out)
+        self.assertIn("X check failed", out)
+        self.assertIn("gh pr merge https://github.test/o/r/pull/7 --merge --delete-branch", out)
+        self.assertIn("push origin refs/tags/v0.1.1", out)
+        self.assertEqual([c[:2] for c in self.gh_calls], [["pr", "create"], ["pr", "checks"]])
+        self.assertEqual(git(self.bare, "tag").split(), ["v0.1.0"])
+        self.assertIn("release/goto-v0.1.1", git(self.bare, "branch"))  # pushed, left for the PR
+        self.assertEqual(git(self.bare, "log", "-1", "--format=%s", "main").strip(), "fix: one")
+
+    def test_release_refuses_when_local_main_has_unpushed_commits(self):
+        self.fake_gh()
+        self.commits("fix: one", push=False)
+        code, out = self.run_cli("release", "goto", "patch", "--yes")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 commit(s) that origin/main lacks", out)
+        self.assertEqual(self.gh_calls, [])
+        self.assertEqual(git(self.co, "branch", "--show-current").strip(), "main")
 
     def test_private_leak_scan_blocks_release(self):
         write(self.app / "corgi.leaks", "acme-?corp\n")
+        self.fake_gh()
         self.commits("feat: mention ACMECorp here")
         code, out = self.run_cli("release", "goto", "minor", "--yes")
         self.assertEqual(code, 1, out)
         self.assertIn("f0.js", out)
+        self.assertEqual(self.gh_calls, [])
         self.assertNotIn("v0.2.0", git(self.co, "tag"))
 
     def test_release_refuses_dirty_checkout(self):
@@ -847,6 +937,34 @@ class B5Bundle(Base):
         self.assertEqual(check_bundle.verify(out_dir), [])
         write(out_dir / "mods/goto/test_smoke.mjs", "copied anyway")
         self.assertEqual(check_bundle.verify(out_dir), ["goto: test_smoke.mjs is not in v0.1.0"])
+
+    def test_bundle_into_a_checkout_goes_through_a_merged_pr(self):
+        self.fake_gh()
+        self.make_repo("goto", GOTO)
+        self.make_repo("corgi", {"mod.json": "{}", "main.js": "self"})
+        bare, site = self.tmp / "remotes/herdr-corgi.git", self.tmp / "work/herdr-corgi"
+        git(self.tmp, "init", "-q", "--bare", bare)
+        git(self.tmp, "clone", "-q", bare, site)
+        shutil.copy(self.tmp / "mods.json", site / "mods.json")
+        git(site, "add", "-A")
+        git(site, "commit", "-q", "-m", "chore: manifest")
+        git(site, "push", "-q", "origin", "main")
+        code, out = self.run_cli("bundle", str(site), "--yes")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c[:2] for c in self.gh_calls], [["pr", "create"], ["pr", "checks"], ["pr", "merge"]])
+        create = self.gh_calls[0]
+        self.assertEqual(create[create.index("--title") + 1], "feat(bundle): goto 0.1.0")
+        self.assertRegex(create[create.index("--head") + 1], r"^bundle/\d{4}-\d\d-\d\d$")
+        self.assertEqual(git(bare, "log", "-1", "--format=%P", "main").count(" "), 1)  # a merge commit
+        self.assertIn("mods/goto/main.js", git(bare, "ls-tree", "-r", "--name-only", "main"))
+        self.assertEqual(git(bare, "tag"), "")
+        self.assertEqual(git(site, "branch", "--show-current").strip(), "main")
+        self.assertEqual(git(site, "rev-parse", "HEAD"), git(site, "rev-parse", "origin/main"))
+        self.gh_calls.clear()
+        code, out = self.run_cli("bundle", str(site), "--yes")
+        self.assertEqual(code, 0, out)
+        self.assertIn("nothing to bundle", out)
+        self.assertEqual(self.gh_calls, [])
 
 
 if __name__ == "__main__":
