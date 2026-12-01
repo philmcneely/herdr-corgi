@@ -4,14 +4,14 @@ Thanks for helping. This file is the same in every Corgi repo.
 
 ## Before you start
 
-- For anything bigger than a fix, open an issue first and say what you want to change. That saves you work if the
-  idea doesn't fit.
+- For anything bigger than a fix, open an issue first and say what you want to change. If the idea doesn't fit,
+  you haven't spent time on it yet.
 - One topic per pull request. A new feature and an unrelated fix go in two pull requests.
 - Read `RECIPE.md` in this repo, especially "Watch out". It lists the limits a mod runs into in Herdr.
 - If your change touches how mods talk to each other, read
   [CONVENTIONS.md](https://github.com/saefty/herdr-corgi/blob/main/CONVENTIONS.md).
 
-## Try it without touching your own Herdr
+## Test in a separate Herdr window
 
 - Run a second Herdr window on its own home: `HERDR_APP_HOME="$PWD/demo/home"`. If this repo has a `demo/` folder,
   its README section "Demo" builds that home with invented data.

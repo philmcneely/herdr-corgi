@@ -8,10 +8,10 @@ terminals and agents.
 Agents write a lot of my code now, and reading each of their pull requests line by line doesn't scale. Robert C.
 Martin reviews the code his agents write by its structure, and I wanted the same for pull requests. Corgi's PR review starts
 with a map of what the change does to the architecture, then the change in layers by risk, then security and
-resilience, and it hands what you find back to the agent that wrote the code. The other mods keep the rest of the
-window calm: they answer agents that wait on you, find what is already open, show work you haven't pushed, take
-dictation, resume sessions after a reboot and count your work time. Everything runs locally and is free, but the AI
-parts run through Claude Code, only when you click, and those runs cost money.
+resilience, and it hands what you find back to the agent that wrote the code. The other mods cover the rest of the
+window: they answer agents that wait on you, find what is already open, show work you haven't pushed, take
+dictation, resume sessions after a reboot and count your work time. Everything runs locally and is free. The AI
+parts run through Claude Code only when you click, and those runs cost money.
 
 <sub>Every picture is the real app in a test window with invented repos, agents and names.</sub>
 
@@ -38,14 +38,14 @@ Each mod works on its own. Install all of them or only the ones you want.
 - **[Dictate](https://github.com/saefty/herdr-corgi-dictate)**: press a key and speak; your Mac transcribes it and
   the text lands where your cursor is.
 
-### Find and keep track
+### Find and track work
 
 <img src="https://github.com/saefty/herdr-corgi-goto/raw/main/docs/screenshots/hero.webp" width="100%" alt="Go to: the box lists open agents and spaces, and finds the agent that already works on a pasted PR link" />
 
 - **[Go to](https://github.com/saefty/herdr-corgi-goto)**: a ⌘⇧P box that finds the agent, space, repo, pull request
   or file you already have open before it opens anything new.
-- **[Worktrees](https://github.com/saefty/herdr-corgi-worktrees)**: which git checkouts hold work that exists only on
-  this machine, and a repo's history as a drawn tree.
+- **[Worktrees](https://github.com/saefty/herdr-corgi-worktrees)**: shows which git checkouts hold work that exists
+  only on this machine, and draws a repo's history as a tree.
 - **[Time tracker](https://github.com/saefty/herdr-corgi-timetrack)**: a chip that counts today's work time while you
   or your agents work, and writes each day to an Excel workbook.
 
@@ -62,27 +62,27 @@ Each mod works on its own. Install all of them or only the ones you want.
 <tr>
 <td align="center" valign="top" width="33%"><h3>1</h3><b>Clone this repo</b><br /><sub><code>git clone https://github.com/saefty/herdr-corgi</code>, then <code>cd herdr-corgi</code>. You need Python 3 and git.</sub></td>
 <td align="center" valign="top" width="33%"><h3>2</h3><b>Enable the mods</b><br /><sub><code>./corgi.py enable --all --dry-run</code> shows what it would do. <code>./corgi.py enable --all</code> does it, or name the mods you want, for the review alone <code>./corgi.py enable pr-review</code>.</sub></td>
-<td align="center" valign="top" width="33%"><h3>3</h3><b>Restart nothing</b><br /><sub>Herdr reloads mods as soon as their files appear. Some need a key or a block in your layout; each mod's README says which.</sub></td>
+<td align="center" valign="top" width="33%"><h3>3</h3><b>No restart needed</b><br /><sub>Herdr reloads mods as soon as their files appear. Some need a key or a block in your layout; each mod's README says which.</sub></td>
 </tr>
 </table>
 
 `enable` asks before it adds shortcuts to your `keys.json`. With `--all` it never touches `keys.json` unless you add
 `--keys=merge`; otherwise it prints the shortcuts for you to add by hand. A key you already use is never rebound.
 
-## Better together
+## Mods that work together
 
-Each mod works on its own. Install more than one and they start helping each other:
+If you install more than one mod, they use each other:
 
-- **Go to + PR review:** paste any PR link into Go to and pick "Review PR". Reviews you started show up there too,
+- **Go to + PR review:** paste a pull request link into Go to and pick "Review PR". Reviews you started show up there too,
   so you can jump back in.
 - **Go to + Chat bar:** agents waiting on you show up in Go to. Press Enter to answer in their chat bubble.
 - **PR review + Chat bar:** "Discuss in chat" on a finding opens the agent's bubble, so you follow its answer
   without leaving the review.
-- **Chat bar + Dictate:** a mic in every bubble. Say your reply and edit it before you send it.
+- **Chat bar + Dictate:** each bubble has a mic button. Say your reply and edit it before you send it.
 - **Worktrees + Go to:** a checkout with commits that are only on this machine is a row in Go to, also when no space
   is open on it.
 - **Worktrees + PR review:** a branch that has a pull request carries its mark in the Worktrees panel, and a click
-  on the mark opens that PR in the review panel.
+  on the mark opens that pull request in the review panel.
 - **PR review + your agents:** a failed CI check opens its failed steps and log. "Send to agent…" hands the log to
   the PR's agent through the usual preview, and nothing is sent before you confirm.
 - **Hide names in PR review, Go to and the chat bar:** one switch in Go to, shared as `names.hidden`, draws made-up
@@ -110,7 +110,7 @@ Read ~/.config/herdr-app/AGENTS.md, clone https://github.com/saefty/herdr-corgi,
 
 ## Install as a layout
 
-Want the whole window at once? The Corgi layout puts Herdr's sidebar and tab bar together with the time chip in the
+The Corgi layout sets up the whole window at once. It puts Herdr's sidebar and tab bar together with the time chip in the
 tab row, the PR panel on the right, and the chat bar and dictation over your terminals.
 
 Give your agent this, in a Herdr terminal:
@@ -136,15 +136,15 @@ mod's latest release; to get updates later, clone this repo and run `./corgi.py 
 Nothing updates by itself. An update shows what changed, applies it, then runs `herdr-app check` on the mod; if the
 check fails, that mod goes back to its previous files.
 
-**New releases wait 3 days.** corgi offers a release only once it is at least 3 days old (the tag's date), so a bad
-or compromised release has time to be spotted before it reaches your machine. `status` lists newer releases still
+**New releases wait 3 days.** corgi offers a release only once it is at least 3 days old (the tag's date), so people have
+time to spot a bad or compromised release before it reaches your machine. `status` lists newer releases still
 waiting with the day they become available. Change the wait with `./corgi.py config set min-release-age 7`.
 `./corgi.py update goto@1.3.0` installs a waiting release after a warning and a yes (or `--yes`).
 `./corgi.py config set early-updates on` drops the wait for every mod; it shows a security warning and asks first.
 Mods run with your user's permissions, so turn it on only if you trust the authors. Dev checkouts and `sync` ignore
 the wait: they install what you or `corgi.lock` name.
 
-Your own edits survive. corgi keeps a clean copy of every version it installed. A file only you changed is kept, a
+corgi keeps your own edits. It stores a clean copy of every version it installed. A file only you changed is kept, a
 file only the release changed is replaced, and a file you both changed is merged. If the merge has a conflict, the
 whole mod stays on its old version and you choose: `./corgi.py resolve <mod>` opens an agent tab that re-applies your
 changes to the new version for you to review, `--keep-mine <file>` keeps yours, or `--take-theirs <file>` takes the
@@ -153,9 +153,9 @@ release and saves yours as a patch. `./corgi.py diff <mod>` shows what you chang
 **Update notices inside Herdr.** The `corgi` mod checks once a day and posts one notification when new releases are
 out. Click it for the changelog and an Update button that runs `corgi.py update` in a new tab, so you see every step.
 The popup also lists releases still in their waiting period ("goto 1.3.0 available on Nov 13"), and has the wait in
-days and the early-updates switch (it shows the warning and asks for a second click). Waiting releases never
-notify; they do once they become available. Mods can add a row of their own to the popup, for their settings or
-setup: resume's row opens its dialog, where its Claude Code hooks are set up or removed.
+days and the early-updates switch (it shows the warning and asks for a second click). A waiting release posts
+no notification until it becomes available. Mods can add a row of their own to the popup, for their settings or
+setup: resume's row opens its dialog, where you set up or remove its Claude Code hooks.
 It needs a floating block in each layout you use (`~/.config/herdr-app/layouts/<name>.json`, on the root node); the
 block draws nothing:
 

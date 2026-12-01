@@ -37,7 +37,7 @@ cd "$H" && env -i HOME="$HOME" USER="$USER" PATH="$PATH" SHELL=/bin/zsh LANG=en_
 - No `pkill`, no simulated mouse or keyboard. Stop only your window: `HERDR_APP_HOME="$H" herdr-app do app.quit`,
   then `HC_SESSION=corgi-test hc server stop`.
 
-## The loop
+## Workflow
 
 1. Write or change a test first. Tests sit next to the code as `test_*.mjs` and `test_*.py`; fixtures are in
    `demo/fixtures/`.
@@ -47,13 +47,13 @@ cd "$H" && env -i HOME="$HOME" USER="$USER" PATH="$PATH" SHELL=/bin/zsh LANG=en_
    `jsconfig.json` into that folder; they are ignored by git and must never be committed.
 5. Try it in the test window. Drive it with the mod's own commands, `herdr-app do <mod>.<command>`. If no command
    reaches a state, add one that does exactly what the click does.
-6. Before you call it done: cached data without your new fields still loads, and the screen you changed is not
+6. Before you call it done, check that cached data without your new fields still loads, and the screen you changed is not
    fuller, slower to read or at odds with what sits next to it.
 
 In a long file, find a place by grepping for the text the UI shows, and follow the data all the way before you pick
 the smallest change.
 
-## Things that look like bugs but aren't
+## Expected behavior that looks like a bug
 
 - A test window that is covered or minimized draws no frames. `render()` runs at the next `herdr-app shot`. Take a
   throwaway shot after each state change, and two in a row for a toast.
