@@ -6,8 +6,8 @@
   },
   "pr-review": {
     "repo": "https://github.com/saefty/herdr-corgi-pr-review",
-    "tag": "v0.15.0",
-    "sha": "4752edc958694a9de66b38fe1268e766e47be161"
+    "tag": "v0.16.0",
+    "sha": "1cab2ea1c3acbe6a538dfebc3191c096b1dcfd9b"
   },
   "chatbar": {
     "repo": "https://github.com/saefty/herdr-corgi-chatbar",
@@ -33,5 +33,15 @@
     "repo": "https://github.com/saefty/herdr-corgi-resume",
     "tag": "v0.4.0",
     "sha": "3fad7e2e1bbb10076d5f5dab725125f0e6be60ae"
+  },
+  "accounts": {
+    "repo": "https://github.com/saefty/herdr-corgi-accounts",
+    "tag": "v0.1.0",
+    "sha": "bac4fbf824918a14d52f45f030d257f9a681c812"
+  },
+  "usage": {
+    "repo": "https://github.com/saefty/herdr-corgi-usage",
+    "tag": "v0.1.0",
+    "sha": "af75284e3b7a531f451336792ac2faf4f722264d"
   }
 }

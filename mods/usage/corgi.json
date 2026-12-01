@@ -1,0 +1,11 @@
+{
+  "name": "usage",
+  "version": "0.1.0",
+  "requires": {
+    "herdr-app": ">=0.1.16"
+  },
+  "provides": {
+    "usage-ledger": 1
+  },
+  "keys": null
+}

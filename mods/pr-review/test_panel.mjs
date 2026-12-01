@@ -105,6 +105,23 @@ S.files.set("/h/pr-data/prs.json", JSON.stringify({ generated: new Date().toISOS
   S.exec = null;
 }
 
+// ---- a merge request's head comes from mrs.py, asked once for all copies; a host that cannot answer leaves it unknown
+{
+  let asks = 0;
+  S.exec = async (cmd, args) => {
+    if (cmd === "gh") throw new Error("gh is not asked for a merge request");
+    if (cmd === "python3" && String(args[0]).endsWith("mrs.py") && args[1] === "view") { asks++; return { code: 0, stdout: JSON.stringify({ headRefOid: "def456" }), stderr: "" }; }
+    return { code: 1, stdout: "", stderr: "stub" };
+  };
+  const mr = { url: "https://gitlab.com/g/r/-/merge_requests/3", number: 3, repo: "g/r", headSha: "def456" };
+  const a = new PrReview(), b = new PrReview();
+  assert.deepEqual(await Promise.all([a.headOf(mr.url), b.headOf(mr.url)]), ["def456", "def456"], "a merge request's head from mrs.py view");
+  assert.equal(asks, 1, "two copies at once ask mrs.py once");
+  S.exec = async () => ({ code: 1, stdout: "", stderr: "glab: not signed in" });
+  assert.equal(await a.headOf(mr.url), null, "a host that cannot answer gives no head");
+  S.exec = null;
+}
+
 // ---- a scan for session PRs that cannot reach GitHub waits longer each time (prs.py exit 3)
 {
   let code = 3, runs = 0;
@@ -319,6 +336,61 @@ S.files.set("/h/pr-data/prs.json", JSON.stringify({ generated: new Date().toISOS
   w.loadSource(cx); await flush(); assert.equal(w.sourceNow(), "repo", "no PR on a branch here: the source it was");
   S.exec = null; S.panes = null; S.terminals = null; S.focused = null; S.spaces = [{ id: "s1", active: true, folder: "/repo", tabs: [] }];
 }
+// ---- "Review requested": both hosts asked, merged by url, and a host that cannot be asked leaves the other's rows
+{
+  const ok = (stdout) => ({ code: 0, stdout, stderr: "" }), asked = [];
+  const ghPr = (n, ts) => ({ repository: { nameWithOwner: n === 9 ? "o/r" : "o/other" }, number: n, title: `PR ${n}`, author: { login: "ann" },
+    updatedAt: ts, url: `https://github.com/${n === 9 ? "o/r" : "o/other"}/pull/${n}`, isDraft: false });
+  const mr = (n, ts) => ({ number: n, title: `MR ${n}`, url: `https://gitlab.com/g/sub/p/-/merge_requests/${n}`, state: "open", isDraft: false,
+    headRefName: "x", headRefOid: `h${n}`, baseRefName: "main", updatedAt: ts, reviewDecision: null, additions: null, deletions: null,
+    author: { login: "bob" }, repo: "g/sub/p" });
+  S.props = {}; S.files.set("/h/pr-data/prs.json", JSON.stringify({ generated: "x", prs: [] }));
+  for (const k of ["pr.selected", "pr.sourceBy", "pr.fromReview", "pr.source", "worktrees.api", "worktrees.prs.review"]) Map.prototype.set.call(S.store, k, null);
+  S.spaces = [{ id: "s1", active: true, folder: "/repo", tabs: [] }]; S.panes = null; S.terminals = null; S.focused = null;
+  let signedIn = true, empty = false;
+  S.exec = async (cmd, args) => { asked.push(`${cmd} ${args.slice(0, 3).join(" ")}`);
+    if (cmd === "gh" && args[0] === "search") return ok(JSON.stringify(empty ? [] : [ghPr(9, "2026-11-27T10:00:00Z"), ghPr(3, "2026-11-26T10:00:00Z")]));
+    if (cmd === "python3" && args[1] === "reviewer_requests") return signedIn
+      ? ok(JSON.stringify(empty ? [] : [mr(7, "2026-11-28T10:00:00Z"), mr(8, "2026-11-25T10:00:00Z"), mr(7, "2026-11-28T10:00:00Z")]))
+      : { code: 1, stdout: "", stderr: "glab: not signed in\n" };
+    return { code: 1, stdout: "", stderr: "stub" }; };
+  const v = new PrReview(); v.init({}, cx); await flush(); v.spaceSlug = { slug: "o/r", root: "/repo", host: "github" };
+  // Without glab (Setup did not find it) only GitHub is asked, as before there was a second host.
+  const setupWas = S.store.get("pr-review.setup");
+  Map.prototype.set.call(S.store, "pr-review.setup", { at: Date.now(), found: { gh: "/bin/gh" }, auth: {} });
+  await v.loadList("review", cx, { space: "s1", stale: () => false, force: true });
+  assert.deepEqual([asked.filter((c) => c.includes("reviewer_requests")).length, v.srcLists.review.prs.map((p) => p.number), v.srcLists.review.why ?? null], [0, [9, 3], null], `no glab: GitHub alone: ${asked}`);
+  asked.length = 0;
+  Map.prototype.set.call(S.store, "pr-review.setup", { at: Date.now(), found: { gh: "/bin/gh", glab: "/bin/glab" }, auth: {} });
+  await v.loadList("review", cx, { space: "s1", stale: () => false, force: true });
+  assert.deepEqual(asked.filter((c) => c.startsWith("gh search") || c.includes("reviewer_requests")).length, 2, `both hosts asked once: ${asked}`);
+  assert.ok(asked.some((c) => c.startsWith("gh search prs --review-requested=@me")), asked.join("; "));
+  assert.ok(asked.some((c) => c.endsWith("reviewer_requests")), asked.join("; "));
+  assert.deepEqual(v.srcLists.review.prs.map((p) => [p.number, p.repo, p.source]), [[9, "o/r", "review"], [3, "o/other", "review"], [7, "g/sub/p", "review"], [8, "g/sub/p", "review"]],
+    "GitHub's rows then GitLab's, one copy of each url");
+  assert.deepEqual(v.srcLists.review.prs.map((p) => p.cwd), ["/repo", null, null, null], "the space's repo has its checkout, the others none");
+  assert.deepEqual([v.srcLists.review.prs[0].headSha, v.srcLists.review.prs[2].head], [null, "x"], "a GitHub search row has no head until it opens; GitLab's answer carries one");
+  assert.equal(v.srcLists.review.why ?? null, null, "both answered: no sentence to add");
+  // One host signed out: the other's rows stay, and one sentence names the host that could not be asked.
+  signedIn = false; await v.loadList("review", cx, { space: "s1", stale: () => false, force: true });
+  assert.deepEqual(v.srcLists.review.prs.map((p) => p.number), [9, 3], "GitLab could not be asked: GitHub's rows are still listed");
+  assert.match(v.srcLists.review.why, /^GitLab could not be asked: glab: not signed in\.$/, v.srcLists.review.why);
+  assert.equal(v.srcLists.review.error, undefined, "one host failing is not the list's error");
+  // Both empty: no sentence of its own, so the list keeps "No open review requests".
+  signedIn = true; empty = true; await v.loadList("review", cx, { space: "s1", stale: () => false, force: true });
+  assert.deepEqual([v.srcLists.review.prs, v.srcLists.review.why ?? null, v.srcLists.review.error], [[], null, undefined]);
+  // GitLab signed out and GitHub with nothing: the same sentence, this time naming the host that was not asked.
+  signedIn = false; await v.loadList("review", cx, { space: "s1", stale: () => false, force: true });
+  Map.prototype.set.call(S.store, "pr.source", "review"); v.picking = true; S.texts = new Set(); v.render(cx); const drawn = S.texts; S.texts = null; v.picking = false;
+  assert.ok(drawn.has("GitLab could not be asked: glab: not signed in."), [...drawn].filter((t) => t.includes("request") || t.includes("asked")).join(" | "));
+  Map.prototype.set.call(S.store, "pr.source", null);
+  // Neither answered: the list's own error line says why.
+  signedIn = false; S.exec = async () => ({ code: 1, stdout: "", stderr: "gh: not signed in" });
+  await v.loadList("review", cx, { space: "s1", stale: () => false, force: true });
+  assert.match(v.srcLists.review.error, /not signed in/, "no host answered: the error line");
+  S.exec = null; Map.prototype.set.call(S.store, "pr-review.setup", setupWas ?? null);
+}
+
 // ---- the diff's colors: a file whose slice never came back is given up and stays plain, and so is one whose scanner throws
 {
   const v = new PrReview(); v.init({}, cx); await flush();
@@ -717,4 +789,124 @@ console.log("panel ok");
   assert.deepEqual([S.runs, S.store.get("file-editor.open"), EV.dryOpened().at(-1).argv], [[], null, ["file-editor.open", "/co/fe/src/a.ts:7"]], "a dry run asks nothing");
   S.files.delete("/h/editor.dry-run"); S.files.delete("/h/mods/file-editor/mod.json"); EV.forgetEditors(); S.focused = null; S.panes = [];
   console.log("ok File Editor");
+}
+// ---- the clones this mod made: the registry (created: true from worktree.py), the daily pass once a day, and the list
+{
+  const { localDay } = await import("./pr.js");
+  const day = localDay(), CLONES = "/h/pr-data/clones.json", CLEAN = "/h/pr-data/cleanup.json";
+  const was = { writes: S.writes, exec: S.exec };
+  S.writes = true;
+
+  // The registry: a clone worktree.py made in that run is recorded; one it found, with no entry, is not.
+  const reg1 = new PrReview(); reg1.prSel = { repo: "acme/bookshelf" };
+  S.files.delete(CLONES);
+  await reg1.rememberClone("/h/code/bookshelf", true);
+  assert.deepEqual(JSON.parse(S.files.get(CLONES))["acme/bookshelf"]?.path, "/h/code/bookshelf", "a clone the mod made is recorded");
+  const made = JSON.parse(S.files.get(CLONES))["acme/bookshelf"];
+  assert.ok(made.at > 1e9 && made.used >= made.at, "with at and used in epoch seconds");
+  await reg1.rememberClone("/h/code/bookshelf", false);
+  assert.ok(JSON.parse(S.files.get(CLONES))["acme/bookshelf"].used >= made.used, "a checkout of the recorded clone refreshes used");
+  assert.equal(JSON.parse(S.files.get(CLONES))["acme/bookshelf"].at, made.at, "and keeps at");
+  const stranger = new PrReview(); stranger.prSel = { repo: "acme/tools" };
+  await stranger.rememberClone("/h/elsewhere/tools", false);
+  assert.equal(JSON.parse(S.files.get(CLONES))["acme/tools"] ?? null, null, "a clone the mod did not make and never recorded is not added");
+  await stranger.rememberClone("/h/elsewhere/tools", true);
+  assert.equal(JSON.parse(S.files.get(CLONES))["acme/tools"]?.path, "/h/elsewhere/tools", "one it made in that run is");
+
+  // Worktree.py's answer is where the flag comes from: created gates the write, and a found clone only refreshes.
+  const wt = (created, clone = "/h/code/bookshelf") => async (cmd, args) => {
+    if (cmd === "python3" && String(args?.[0]).endsWith("worktree.py") && args[1] !== "since")
+      return { code: 0, stdout: JSON.stringify({ path: "/h/wt/bookshelf/pr-review", head: "abc1234", clone, created }), stderr: "" };
+    return { code: 1, stdout: "", stderr: "stub" };
+  };
+  S.files.delete(CLONES);
+  S.exec = wt(true);
+  const one = new PrReview();
+  one.prSel = { url: "https://github.com/acme/bookshelf/pull/7", repo: "acme/bookshelf", number: 7, headSha: "abc1234", source: "repo", state: "open" };
+  one.makeWorktree(cx); await settle();
+  assert.equal(JSON.parse(S.files.get(CLONES))["acme/bookshelf"]?.path, "/h/code/bookshelf", "a worktree result with created: true records the clone");
+  const afterCreate = JSON.parse(S.files.get(CLONES))["acme/bookshelf"];
+  S.exec = wt(false);
+  const two = new PrReview();
+  two.prSel = { ...one.prSel };
+  two.makeWorktree(cx); await settle();
+  assert.equal(JSON.parse(S.files.get(CLONES))["acme/bookshelf"].at, afterCreate.at, "created: false does not make a new entry");
+  assert.ok(JSON.parse(S.files.get(CLONES))["acme/bookshelf"].used >= afterCreate.used, "it does refresh the entry that names the clone");
+  S.files.delete(CLONES);
+  const three = new PrReview();
+  three.prSel = { ...one.prSel, repo: "acme/tools", url: "https://github.com/acme/tools/pull/8" };
+  three.makeWorktree(cx); await settle();
+  assert.equal(S.files.get(CLONES) ?? null, null, "created: false with no entry writes nothing");
+  S.exec = was.exec;
+
+  // The daily pass: one apply for two copies that open together, once for the day, and the note only when it removed.
+  const calls = [], apply = () => calls.filter((c) => c[0] === "cleanup.py" && c[1] === "apply").length;
+  S.store.set("review.cleanupDay", null); S.files.delete(CLEAN);
+  S.files.set("/h/mods/pr-review/cleanup.py", "# the script");
+  S.exec = async (cmd, args) => {
+    const a = args ?? [];
+    if (cmd !== "python3" || !String(a[0]).endsWith("cleanup.py")) return { code: 1, stdout: "", stderr: "stub" };
+    calls.push([`cleanup.py`, a[1], ...a.slice(2)]);
+    if (a[1] === "apply") return { code: 0, stdout: JSON.stringify({ removed: [{ repo: "acme/bookshelf", path: "/h/code/bookshelf" }], kept: [] }), stderr: "" };
+    return { code: 0, stdout: JSON.stringify({ max_age: 30, candidates: [] }), stderr: "" };
+  };
+  const a = new PrReview(), b = new PrReview();
+  a.init({}, cx); b.init({}, cx); // two copies asked at once
+  await settle(); await settle();
+  assert.equal(apply(), 1, "two copies that asked at once run the pass once");
+  assert.equal(S.store.get("review.cleanupDay"), day, "the day is in shared state");
+  const saved = JSON.parse(S.files.get(CLEAN) ?? "{}");
+  assert.equal(saved.day, day, "and in pr-data/cleanup.json, so a restart does not rerun it");
+  assert.equal(saved.removed, 1, "with what it removed");
+  assert.equal([a, b].map((v) => v.note).filter((x) => x === "Removed 1 old clone: acme/bookshelf.").length, 1, "one copy says what went, in one muted sentence");
+  const c = new PrReview(); c.init({}, cx); await settle();
+  assert.equal(apply(), 1, "a copy that opens later the same day runs nothing");
+  const later = new PrReview(), asked = calls.length;
+  S.store.set("review.cleanupDay", null); S.exec = async () => ({ code: 1, stdout: "", stderr: "stub" });
+  later.init({}, cx); await settle();
+  assert.equal(calls.length, asked, "after a restart the file is what stops the second pass: the script is not asked");
+  assert.equal(apply(), 1, "and nothing is applied again");
+  S.exec = async (cmd, args) => {
+    const a2 = args ?? [];
+    if (cmd !== "python3" || !String(a2[0]).endsWith("cleanup.py")) return { code: 1, stdout: "", stderr: "stub" };
+    calls.push([`cleanup.py`, a2[1], ...a2.slice(2)]);
+    return { code: 0, stdout: JSON.stringify({ max_age: 30, candidates: [{ repo: "acme/bookshelf", path: "/h/code/bookshelf", used: 1, days: 42.3, size: 188743680, eligible: true, why: "" },
+      { repo: "acme/tools", path: "/h/code/tools", used: 2, days: 6.4, size: 1048576, eligible: false, why: "The repository still has an open pull request." }] }), stderr: "" };
+  };
+  S.overlays.length = 0; S.store.set("review.cloneRoots", { "acme/bookshelf": "~/clones" });
+  c.panelCommand("cleanup", cx); await settle();
+  assert.equal(S.overlays.length, 1, "Clean up… opens one menu");
+  const menu = S.overlays[0].props;
+  assert.deepEqual([menu.part, menu.key, menu.title], ["cmenu", "cleanup", "Clones this mod made"]);
+  assert.deepEqual(menu.items[0], ["Clean up all eligible", false, "cleanup-apply-all"], "the first row applies to everything eligible");
+  assert.deepEqual(menu.items[1].slice(1), [false, "cleanup-apply:acme/bookshelf", ""], "an eligible row applies to its repository");
+  assert.equal(menu.items[1][0], "acme/bookshelf · ~/code/bookshelf · 42 days · 189 MB");
+  assert.deepEqual(menu.items[2].slice(1), [false, "cleanup-noop", "The repository still has an open pull request."], "a kept row says why and does nothing");
+  const check = calls.filter((x) => x[1] === "check").at(-1);
+  assert.ok(check.includes("--root") && check.includes("/h/code") && check.includes("/h/clones"), "cleanup.py gets the same roots, including the picked parent");
+  assert.ok(check.includes("--worktrees") && check.includes("/h/.herdr/worktrees"), "and the worktrees folder the review checks out into");
+
+  // A click on a row: apply --repo, then the list again. A failed apply is one red sentence.
+  calls.length = 0; S.overlays.length = 0;
+  c.panelCommand("cleanup-apply:acme/bookshelf", cx); await settle();
+  const one2 = calls.filter((x) => x[1] === "apply");
+  assert.equal(one2.length, 1, "one apply");
+  assert.deepEqual(one2[0].slice(0, 1), ["cleanup.py"]);
+  assert.equal(one2[0][one2[0].indexOf("--repo") + 1], "acme/bookshelf", "for that repository");
+  assert.equal(S.overlays.length, 1, "and the list is made again");
+  S.exec = async (cmd, args) => (String(args?.[0]).endsWith("cleanup.py") ? { code: 1, stdout: "", stderr: "the script said no" } : { code: 1, stdout: "", stderr: "stub" });
+  c.panelCommand("cleanup-apply-all", cx); await settle();
+  assert.equal(c.note, "Could not clean up: the script said no");
+
+  // An empty or unreadable list: one muted sentence, no popup.
+  for (const out of ['{"max_age": 30, "candidates": []}', "not json"]) {
+    S.exec = async () => ({ code: 0, stdout: out, stderr: "" });
+    S.overlays.length = 0; c.note = null;
+    c.panelCommand("cleanup", cx); await settle();
+    assert.equal(S.overlays.length, 0, "no popup for a list with nothing in it");
+    assert.ok(/^Nothing to clean up/.test(c.note ?? ""), "one muted sentence instead");
+    assert.ok(!/Could not/.test(c.note ?? ""), "and it is not an error");
+  }
+  S.writes = was.writes; S.exec = was.exec; S.store.set("review.cloneRoots", null); S.store.set("review.cleanupDay", null);
+  S.files.delete(CLONES); S.files.delete(CLEAN); S.files.delete("/h/mods/pr-review/cleanup.py");
 }

@@ -1,5 +1,7 @@
 // Pure helpers for the PR review panel (tested by test_pr.mjs).
 
+import { parseLink, webUrl } from "./host.js"; // a link names its host (host.js)
+
 // Numbers each diff line once (as the shipped changes panel does): number is the line on its side (new, removed:
 // old); o and n are the old and new line numbers where the line has one.
 export function diffRows(lines) {
@@ -75,6 +77,17 @@ export function codeOf(rows, { start, end, old }) {
 // A local comment or note whose lines changed since it was written: it recorded their text (code), the head moved
 // (or one of the heads is unknown), and the same lines read otherwise now. Nothing recorded, or unknown now: not stale.
 export const isStale = (a, head, now) => a?.code != null && !(a.head && head && a.head === head) && now !== undefined && now.trim() !== String(a.code).trim();
+
+// The PR's head moved away from the head a checkout (or an analysis) was made for: both are known and they differ.
+// An unknown head on either side is nothing to compare, so it counts as no move.
+export const headMoved = (prHead, checkoutHead) => Boolean(prHead && checkoutHead && prHead !== checkoutHead);
+
+// How long a checkout may run before its marker counts as left behind: review.js makeWorktree clears wtIn when its
+// spawn ends, so a marker older than this belongs to a spawn that was interrupted (a reload) or threw.
+export const WATCHDOG = 120000;
+// A checkout marker for this job that no running spawn will clear. A copy from before the start time was recorded has
+// none, and counts as abandoned. Another job's marker is not this attempt's to clear.
+export const checkoutAbandoned = ({ job, running, at, now }) => Boolean(job && running === job && (!at || now - at > WATCHDOG));
 
 // The first row of the next (dir 1) or previous (-1) block of changed lines from row i; -1 when none.
 export function nextChange(rows, i, dir) {
@@ -677,11 +690,26 @@ export function mergeFindings(findings, suspects = [], status = {}, publicFiles 
   return { findings: out, notes };
 }
 
-// The reviewer runs of the findings file, each with its state: running | done | failed (an entry from before it had
-// one is running while busy, failed with an error, done with a finish time), what it looked at (scope: {read,
-// checked: [{area, result, note}], skipped}, or null) and its error. No entry: it never ran.
+// The reviewer runs of the findings file, each with its state: running | done | failed | stale (an entry from before it
+// had one is running while busy, failed with an error, done with a finish time), what it looked at (scope: {read,
+// checked: [{area, result, note}], skipped}, or null) and its error. No entry: it never ran. stale: a run the panel
+// found ended without a result (runIsStale), never a state the file holds.
 export const runsOf = (runs) => Object.fromEntries(Object.entries(runs ?? {}).map(([k, r]) => [k, { ...r,
-  state: ["running", "done", "failed"].includes(r.state) ? r.state : r.busy ? "running" : r.error ? "failed" : r.at ? "done" : null, scope: r.scope ?? null, error: r.error ?? null }]));
+  state: ["running", "done", "failed", "stale"].includes(r.state) ? r.state : r.busy ? "running" : r.error ? "failed" : r.at ? "done" : null, scope: r.scope ?? null, error: r.error ?? null }]));
+
+// A run that still says running while nothing runs it: "gone" when its pid is recorded and the liveness probe found it
+// dead, "silent" when it recorded no pid (an older build, or a start that left no record) and started over ten minutes
+// ago with no result, false otherwise. alive: the probe's answer for run.pid (true: there, false: gone, undefined: the
+// probe did not check it, and then the run is not judged). A run younger than 30 s is never stale, whatever the probe
+// says: the panel shows it as running, as before.
+export const RUN_YOUNG_MS = 30000, RUN_SILENT_MS = 600000;
+export const runIsStale = ({ run, alive, now = Date.now() } = {}) => {
+  if (run?.state !== "running") return false;
+  const age = now - Date.parse(run.started ?? ""); // a start that cannot be read is not judged
+  if (!(age >= RUN_YOUNG_MS)) return false;
+  if (run.pid != null && run.pid !== "") return alive === false ? "gone" : false;
+  return age > RUN_SILENT_MS ? "silent" : false;
+};
 
 // The one way findings are counted (tab, bar, Overview, the Findings header): unresolved is open, recheck and fix
 // sent; high/medium/low and security count the unresolved ones, so the severities add up to `unresolved`.
@@ -991,9 +1019,15 @@ export function triageOf({ pr, analysis = null, size = null, security = [], rela
 
 // ---- PRs you didn't open (main.js sources "This repo", "Review requested", "Open PR…")
 
-// "https://github.com/o/r/pull/12" (also …/files), "o/r#12" or "o/r/pull/12" → {repo, number, url}; null otherwise.
+// "https://github.com/o/r/pull/12" (also …/files), a GitLab merge request link (any host, see host.js), "o/r#12" or
+// "o/r/pull/12" → {repo, number, url}; null otherwise. The short forms name no host, so they stay GitHub's.
 export function parsePrRef(text) {
-  const m = /^\s*(?:https?:\/\/github\.com\/)?([\w.-]+\/[\w.-]+?)(?:#|\/pull\/)(\d+)(?:\/[\w/-]*)?(?:[?#].*)?\s*$/.exec(String(text ?? ""));
+  const raw = String(text ?? "").trim();
+  if (/^https?:\/\//i.test(raw)) {
+    const link = parseLink(raw);
+    if (link) return { repo: link.repo, number: link.number, url: webUrl(link) };
+  }
+  const m = /^(?:https?:\/\/github\.com\/)?([\w.-]+\/[\w.-]+?)(?:#|\/pull\/)(\d+)(?:\/[\w/-]*)?(?:[?#].*)?$/.exec(raw);
   return m ? { repo: m[1], number: Number(m[2]), url: `https://github.com/${m[1]}/pull/${m[2]}` } : null;
 }
 
@@ -1065,16 +1099,21 @@ const reachAssumed = (f) => (f.path_certainty ?? f.certainty) === "assumed";
 // ("⛨ 2 high · 0/5 criteria"), from the same parts so the two never disagree.
 // oldRules: the security run was made under older rules of the security view (secNote); the ⛨ count then says so
 // ("older rules, re-run"), in the line and in the bar, because what carries ⛨ through one of its threats may change.
+// Every key a part can carry, in the order the parts appear: the Overview draws one element per key and a test fails
+// when a key here has no entry in its go map, so a new part cannot first show up as a crash in the window.
+export const VERDICT_KEYS = ["security", "criteria", "findings", "checks", "verify"];
 export function verdictParts(l, c, { failed = 0, toVerify = 0, oldRules = false } = {}) {
   const sec = l.security, secHigh = sec.filter((f) => f.severity === "high").length, open = c.unresolved ? count(c.unresolved, "unresolved finding") : "No unresolved findings";
   const assumed = sec.filter(reachAssumed).length, old = oldRules ? " (older rules, re-run)" : ""; // words, not the noun "reach": that an attacker gets there is assumed
   const notes = [!assumed ? null : assumed === sec.length ? "assumed reachable" : `${assumed} assumed reachable`, oldRules && "older rules, re-run"].filter(Boolean), reach = notes.length ? ` (${notes.join("; ")})` : "";
-  return [sec.length === 1 && { key: "security", text: `1 security cause, ${sec[0].severity}${reach}`, short: `⛨ 1 ${sec[0].severity}${old}`, tone: "security" },
-    sec.length > 1 && { key: "security", text: `${sec.length} security causes, ${secHigh || "none"} high${reach}`, short: `${secHigh ? `⛨ ${secHigh} high` : `⛨ ${sec.length}`}${old}`, tone: "security" },
-    l.criteria > 0 && { key: "criteria", text: metText(l), short: `${l.met}/${l.criteria} criteria`, tone: l.met === l.criteria ? "ok" : "plain" },
-    !sec.length && !l.criteria && { key: "findings", text: open, short: open, tone: c.unresolved ? "plain" : "ok" },
-    failed > 0 && { key: "checks", text: `${count(failed, "check")} failed`, short: `${count(failed, "check")} failed`, tone: "plain" },
-    toVerify > 0 && { key: "verify", text: `${count(toVerify, "fix", "fixes")} to verify`, short: `${count(toVerify, "fix", "fixes")} to verify`, tone: "plain" }].filter(Boolean);
+  const parts = {
+    security: sec.length === 1 ? { key: "security", text: `1 security cause, ${sec[0].severity}${reach}`, short: `⛨ 1 ${sec[0].severity}${old}`, tone: "security" }
+      : sec.length > 1 ? { key: "security", text: `${sec.length} security causes, ${secHigh || "none"} high${reach}`, short: `${secHigh ? `⛨ ${secHigh} high` : `⛨ ${sec.length}`}${old}`, tone: "security" } : null,
+    criteria: l.criteria > 0 ? { key: "criteria", text: metText(l), short: `${l.met}/${l.criteria} criteria`, tone: l.met === l.criteria ? "ok" : "plain" } : null,
+    findings: !sec.length && !l.criteria ? { key: "findings", text: open, short: open, tone: c.unresolved ? "plain" : "ok" } : null,
+    checks: failed > 0 ? { key: "checks", text: `${count(failed, "check")} failed`, short: `${count(failed, "check")} failed`, tone: "plain" } : null,
+    verify: toVerify > 0 ? { key: "verify", text: `${count(toVerify, "fix", "fixes")} to verify`, short: `${count(toVerify, "fix", "fixes")} to verify`, tone: "plain" } : null };
+  return VERDICT_KEYS.map((k) => parts[k]).filter(Boolean);
 }
 
 // What the PR does, as a labeled list [[label, [{text, source?, evidence?}]]]: the analysis' whatChanged {adds,
@@ -1122,13 +1161,13 @@ export function verdictAction(rows) {
 
 // What nobody checked: the areas no run reports as checked (the analysis' and the reviewers' own reports; an area one
 // run checked is not counted), the unresolved findings that rest on an assumption, and how far the security review
-// got. → {areas, assumptions, security: "not run" | "running" | "failed" | "no findings" | "n findings", text}
+// got. → {areas, assumptions, security: "not run" | "running" | "stale" | "failed" | "no findings" | "n findings", text}
 export function notChecked({ ai = null, runs = {}, open = [] }) {
   const all = [...(ai?.scope?.checked ?? []), ...Object.values(runs ?? {}).flatMap((r) => r?.scope?.checked ?? [])];
   const seen = new Set(all.filter((c) => c.result !== "not_checked").map((c) => c.area));
   const areas = [...new Set(all.filter((c) => c.result === "not_checked" && !seen.has(c.area)).map((c) => String(c.area).replace(/_/g, " ")))];
   const assumptions = open.filter((f) => f.certainty === "assumed" || f.path_certainty === "assumed"), sr = runs?.security;
-  const security = !sr?.state ? "not run" : sr.state === "running" ? "running" : sr.state === "failed" ? "failed" : sr.count ? count(sr.count, "finding") : "no findings";
+  const security = !sr?.state ? "not run" : sr.state === "running" ? "running" : sr.state === "stale" ? "stale" : sr.state === "failed" ? "failed" : sr.count ? count(sr.count, "finding") : "no findings";
   return { areas, assumptions, security, text: `${count(areas.length, "area")} not checked · ${count(assumptions.length, "assumption")} · security review: ${security}` };
 }
 
@@ -1378,6 +1417,13 @@ export const withProof = (findings, status = {}) => findings.map((f) => {
 // A tab the mod opens is named "<repo> <context>" ("bookshelf PR #7"): the repo first, so one repo's tabs read
 // together in a tab bar. repo: "owner/name" or its folder; without one, the context alone.
 export const tabName = (repo, context) => [String(repo ?? "").split("/").filter(Boolean).pop(), context].filter(Boolean).join(" ");
+// The --root order for a repository's clone: the parent a person chose for it first, then the configured roots as
+// fallbacks, each once. `chosen` is the shared memory {repo: parent}; another repository's choice is ignored, and
+// "~" stays as it is (worktree.py expands it).
+export function cloneRootsFor(repo, chosen = {}, configured = []) {
+  const flat = (v) => (Array.isArray(v) ? v : [v]).flat().filter(Boolean);
+  return [...new Set([...flat(repo ? chosen?.[repo] : null), ...flat(configured)])];
+}
 export const proofFacts = (p) => !p ? [] : p.state === "running" ? [["Agent", `checking it on ${p.branch ?? "its branch"}${p.terminal ? ` (${p.terminal})` : ""}`]] : [
   ["Result", `${PROOF_WORDS[p.result] ?? p.result} by an agent${p.head ? ` at ${String(p.head).slice(0, 7)}` : ""}${p.reason ? `: ${p.reason}` : ""}`],
   p.command && ["Command", p.command], p.output && ["Output", p.output], p.test && ["Test", p.test]].filter(Boolean);
@@ -1798,3 +1844,102 @@ export function secOldLine(ai, sec = []) {
 // loads them. So ⛨ (isSecurity) has one source: a file's mark in the panel is the review's.
 // an: the analysis file ({answer}); fd: the findings file ({findings, status, security}). Either may be null.
 export const knownOf = (an, fd) => ({ analysis: an?.answer ? mapReview(an.answer, []) : null, findings: fd ? withThreats(fd.findings ?? [], fd.security) : null, status: fd?.status ?? null });
+
+// ---- the clones this mod made (pr-data/clones.json), for cleanup.py: which ones it may remove (epoch seconds)
+
+// The registry as cleanup.py reads it; a file that is not a JSON object is no record ({}). Entries may be older or
+// newer than this code, so nothing here trusts a field's type beyond the checks it makes.
+export function clonesDoc(text) {
+  try {
+    const d = JSON.parse(text ?? "null");
+    return d && typeof d === "object" && !Array.isArray(d) ? d : {};
+  } catch { return {}; }
+}
+
+const CLONES_MAX = 200;
+const newestClones = (doc) => {
+  const e = Object.entries(doc);
+  if (e.length <= CLONES_MAX) return doc;
+  return Object.fromEntries(e.sort((a, b) => (Number(b[1]?.used ?? b[1]?.at) || 0) - (Number(a[1]?.used ?? a[1]?.at) || 0)).slice(0, CLONES_MAX));
+};
+
+// The registry after one checkout. The registry is the only proof that a clone is this mod's, so:
+// created: a clone worktree.py made in that run ({at, used} for the repository, same path keeping its first `at`);
+// not created: a clone the mod found, which only refreshes `used` when the entry already names it (an entry proves
+// the mod made that path). A path the mod neither made nor recorded is never added. `path` null uses the entry's.
+export function withClone(doc, { repo, path, now = Date.now(), created = false }) {
+  if (!repo) return doc;
+  const cur = doc[repo] && typeof doc[repo] === "object" && typeof doc[repo].path === "string" ? doc[repo] : null;
+  const used = Math.floor(now / 1000);
+  if (created) {
+    if (!path) return doc;
+    const same = cur?.path === path, at = same && Number.isFinite(cur.at) ? cur.at : used;
+    return newestClones({ ...doc, [repo]: { path, at, used } });
+  }
+  if (!cur || (path && cur.path !== path)) return doc;
+  return newestClones({ ...doc, [repo]: { ...cur, used } });
+}
+
+// The local day, as cleanup.json and shared "review.cleanupDay" write it ("2026-11-26"): the first open in a day.
+export function localDay(now = Date.now()) {
+  const d = new Date(now);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// pr-data/cleanup.json: the day the daily pass ran (or claimed) and what it removed. A file that cannot be read is
+// no record, so the pass runs rather than never running.
+export const cleanupDoc = clonesDoc;
+export const cleanupDone = (doc, day) => Boolean(day) && (doc?.day === day || doc?.claim === day);
+
+// What the daily pass leaves behind: today is done, whatever it found (a second copy reads this, not the script).
+export function cleanupDoneDoc(doc, day, res = {}, now = Date.now()) {
+  const repos = [...new Set((res.removed ?? []).map((r) => r?.repo).filter(Boolean))];
+  return { ...doc, claim: day, day, at: now, removed: res.count ?? res.removed?.length ?? 0, ...(repos.length ? { repos } : {}) };
+}
+
+// `cleanup.py check` as rows: {repo, path, days, mb, eligible, why}. The script decides eligibility; the panel only
+// shows it. An answer the app cannot read is an empty list, never an error.
+export function cleanupCandidates(text) {
+  let doc;
+  try { doc = JSON.parse(String(text ?? "").trim() || "null"); } catch { return []; }
+  const list = Array.isArray(doc) ? doc : Array.isArray(doc?.candidates) ? doc.candidates : [];
+  const num = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+  return list.filter((c) => c && typeof c === "object" && (c.repo || c.repository)).map((c) => {
+    const why = c.why ? String(c.why) : null;
+    const size = num(c.size ?? c.bytes ?? c.size_bytes);
+    const mb = num(c.mb) ?? (size === null ? null : size / 1e6);
+    const days = num(c.days ?? c.ageDays ?? c.age_days);
+    const eligible = typeof c.eligible === "boolean" ? c.eligible : !why;
+    return { repo: String(c.repo ?? c.repository), path: String(c.path ?? ""), days, mb, eligible, why };
+  });
+}
+
+// One row of that list: "acme/bookshelf · ~/code/bookshelf · 42 days · 180 MB". at() shortens a path for the person.
+export function cleanupLine(c, at = (p) => p) {
+  const days = c?.days == null ? null : `${Math.max(1, Math.round(c.days))} ${Math.round(c.days) === 1 ? "day" : "days"}`;
+  const mb = c?.mb == null ? null : `${Math.max(1, Math.round(c.mb))} MB`;
+  return [c?.repo, c?.path ? at(c.path) : null, days, mb].filter(Boolean).join(" · ");
+}
+
+// `cleanup.py apply` as {removed: [{repo, path}], count}: what the note names. An answer the app cannot read removed
+// nothing it can name, so the panel says nothing.
+export function cleanupRemoved(text) {
+  let doc;
+  try { doc = JSON.parse(String(text ?? "").trim() || "null"); } catch { return { removed: [], count: 0 }; }
+  const arr = Array.isArray(doc) ? doc : Array.isArray(doc?.removed) ? doc.removed : null;
+  if (arr) {
+    const removed = arr.map((x) => (typeof x === "string" ? { repo: x, path: null } : { repo: String(x?.repo ?? ""), path: x?.path ?? null })).filter((x) => x.repo);
+    return { removed, count: removed.length };
+  }
+  const n = typeof doc?.removed === "number" && Number.isFinite(doc.removed) && doc.removed >= 0 ? doc.removed : null;
+  const removed = (Array.isArray(doc?.repos) ? doc.repos : []).map((r) => ({ repo: String(r), path: null })).filter((x) => x.repo);
+  return { removed, count: n ?? removed.length };
+}
+
+// The one muted sentence after a pass that removed something: the count and the repositories. null: say nothing.
+export function cleanupNote(res) {
+  const n = res?.count ?? res?.removed?.length ?? 0;
+  if (!n) return null;
+  const repos = [...new Set((res.removed ?? []).map((r) => r?.repo ?? r).filter(Boolean))].slice(0, 6);
+  return `Removed ${n} old ${n === 1 ? "clone" : "clones"}${repos.length ? `: ${repos.join(", ")}${(res.removed?.length ?? 0) > repos.length || n > repos.length ? " and others" : ""}` : ""}.`;
+}

@@ -1,0 +1,2 @@
+{ "place": "none", "title": "Usage", "overlay": { "kind": "dialog", "width": 980, "height": 760 },
+  "palette": [{ "title": "Usage", "command": "mod.open", "args": { "name": "usage" }, "words": "tokens cost spend claude" }] }

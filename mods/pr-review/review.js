@@ -14,8 +14,8 @@ import { v_flex, h_flex, Scrollbar, TextView, v_virtual_list, VirtualListScrollH
 import { exec, hc, run, focused, pickFolder, theme, settings, readTextFile, writeTextFile, shared, setShared, appHome, nextCommand, watchFolder, openOverlay, closeOverlay, props, home, placement } from "herdr";
 import { spaces, agents, terminals, watch } from "./live.js";
 import { shownName } from "./names.js";
-import { hostOfLink, parseLink } from "./host.js"; // never straight from Herdr (live.js says why)
-import { parseReports, findingStatus, mergeFindings, findingCounts, countLine, runsOf, fixPrompt, hash, touchReview, expireReviews, resumeFields, itemKeys, expandTabs, tokenAt } from "./pr.js";
+import { hostOfLink, parseLink, hostWord, GITHUB, GITLAB } from "./host.js"; // never straight from Herdr (live.js says why)
+import { parseReports, findingStatus, mergeFindings, findingCounts, countLine, runsOf, runIsStale, fixPrompt, hash, touchReview, expireReviews, resumeFields, itemKeys, expandTabs, tokenAt } from "./pr.js";
 import * as C from "./context.js";
 import { hasTool, copyText, openUrl, loadSetup, readConfig, harnessSet } from "./setup-view.js";
 import { taskList, taskHead, verdictParts, reviewState, certaintyLine, severityTip, componentLine, doesList, checkGroups, costLine, alreadyThere, criteriaGroups, beforeMerge, verdictAction, notChecked, surfaceLine, realRules } from "./pr.js"; // the Overview page
@@ -28,7 +28,7 @@ import { highlightJob, highlightStep, highlightLines, langOf, firstLineOf, color
 import { lookup, warm, contents, where, setTrusted } from "./defs.js";
 import { recommendModel, tierSteps } from "./pr.js";
 import { diffRows, hunksOf, selection, uiLine, lineKey, rangeOf, MODELS, tierOf, codeModel, priceOf, reviewRequest, mapReview, suspectComment, stepKey, fileRows, fileTree, atLine, splitPatch, withSecurity, securityStart, fileKey, keepViewed, nextUnviewed, actionsJob, failedLog, ciPrompt, linePairs, wordDiff } from "./pr.js";
-import { ghTarget, lowValue, markReviewed, sinceBase, verifyCandidates, applyVerification, blastArch, preMergeChecks, mergeBlockers, triageOf } from "./pr.js";
+import { ghTarget, lowValue, markReviewed, sinceBase, verifyCandidates, applyVerification, blastArch, preMergeChecks, mergeBlockers, triageOf, headMoved, checkoutAbandoned, cloneRootsFor, clonesDoc, withClone } from "./pr.js";
 import { diffLines, inDiff, ghReview, lineThreads, suggestionBlock, buildReview, layoutPlan, specElements, diagramsState, codeOf, isStale } from "./pr.js";
 import { wheelStep, foldOnOpen, allocate, recenter, hsVisible, pastTop } from "./views.js";
 import { worst, byFocus, layerAccess, analysisAge, stateHints, noteRule, mergeGroups, mergeFirst, mergeHeld, runLabel, byCause, sessionCost, sessionDir, fixEstimate, fixCostLine } from "./views.js";
@@ -186,6 +186,12 @@ const ALL_REVIEWERS = { get claude() { return [codeReview(), "ansi5"]; }, securi
 Object.defineProperty(MD_SOURCE, "claude", { get: codeReview }); // Copy as Markdown names it the same way
 const REVIEWERS = { get claude() { return ALL_REVIEWERS.claude; }, security: ALL_REVIEWERS.security, resilience: ALL_REVIEWERS.resilience, codex: ALL_REVIEWERS.codex, analysis: ["Analysis", "ansi4"], ai: ["AI note", "ansi3"] }; // the same word as the one-line notes in the diff
 const reviewersNow = () => Object.entries(ALL_REVIEWERS).filter(([k]) => k !== "codex" || hasTool("codex"));
+// A reviewer run that says running while nothing runs it: the panel shows it as stale (pr.js runIsStale). The reason is
+// shown with the state and the row keeps a Run again; the findings file keeps "running", so a late answer still lands.
+const STALE = { gone: "the run's process ended without a result", silent: "no result after ten minutes" };
+// The liveness probe's last answer (this.staleSeen: {at, asked, live}), kept a few seconds, so a frame, a row or the
+// Reviews popup never starts its own probe: one livePids call answers for all of them.
+const PROBE_KEEP = 5000;
 // A finding's state words (pr.js findingStatus): "Fixed" only after a passed verification.
 const FSTATUS = { open: ["Unresolved", "muted"], progress: ["Fix sent", "ansi3"], fixed: ["Fixed", "ansi2"], dismissed: ["Dismissed", "dim"], recheck: ["Unresolved, line changed", "ansi3"] };
 const SEV = { high: "ansi1", medium: "ansi3", low: "ansi4" };
@@ -251,7 +257,8 @@ export function renderReviews() {
         + (k === "codex" ? (done ? " · Codex does not report its price" : "") : !r?.state ? (harness ? " · the harness sets its budget" : ` · capped at $${cap}`) : "") + (k === "security" && mine && meta.securityOffer ? `. ${meta.securityOffer}` : "");
       return row(k, label, c, line, r?.state === "failed", r?.state === "running" ? div().flex_none().child(SPIN[0]).frames(SPIN, 90)
         : pill(`rv-rrun-${k}`, t, runLabel(r, k === "codex" || !mine ? null : meta.prices?.[k] ?? null, "", true), () => { run(`pr-review.reviewer:${k}`); closeOverlay(props().overlay); }).flex_none()
-          .tooltip(k === "codex" ? `Run the codex CLI on the PR head, with its own login; its price is not reported. ${TH.CODEX_MAY} On someone else's PR in Restricted Mode it asks once first.` : harness ? `One review of the PR head with ${modelLabel(model())} through your harness command. It runs without the read-only, no-network and budget limits a Claude Code run has: your harness decides what it may read, write and reach.` : `One read-only review of the PR head with ${modelLabel(model())}, capped at $${cap}`));
+          .tooltip((k === "codex" ? `Run the codex CLI on the PR head, with its own login; its price is not reported. ${TH.CODEX_MAY} On someone else's PR in Restricted Mode it asks once first.` : harness ? `One review of the PR head with ${modelLabel(model())} through your harness command. It runs without the read-only, no-network and budget limits a Claude Code run has: your harness decides what it may read, write and reach.` : `One read-only review of the PR head with ${modelLabel(model())}, capped at $${cap}`)
+            + (r?.state === "stale" && pr?.url ? ` The run's own output is in ${findDir()}/${hash(pr.url)}.${k}.log.` : "")));
     }))
     .when(hasTool("codex") && codexChoices().length > 0, (e) => e.child(h_flex().px(8).gap(8).items_center()
       .child(div().text_size(TYPE.small).text_color(t.muted).child("Codex review model"))
@@ -273,13 +280,18 @@ export function renderKeys() {
       h_flex().gap(10).items_center().child(h_flex().w(74).flex_none().gap(3).children(k.split(" ").map((x) => kbd(t, x)))).child(div().text_color(t.muted).child(what))));
 }
 
-// A small menu (props {part: "cmenu", key, items: [[label, danger, command?]]}): an item runs pr-review.<command>, or
-// for a comment card's "⋯" pr-review.cmenu:<index>|<card key>, in the review copy.
+// A small menu (props {part: "cmenu", key, title?, items: [[label, danger, command?, why?]]}): an item runs
+// pr-review.<command>, or for a comment card's "⋯" pr-review.cmenu:<index>|<card key>, in the review copy. `title` is
+// one muted line above the items; `why` is a second, muted line on an item that does nothing when clicked (the clones
+// cleanup.py keeps, and the reason).
 export function renderCardMenu() {
-  const t = theme(), { key, items = [], overlay } = props();
+  const t = theme(), { key, items = [], title, overlay } = props();
   return v_flex().id("rv-cmenu").size_full().p(4).gap(1).bg(t.popover).text_color(t.foreground).text_size(TYPE.body)
-    .children(items.map(([label, danger], k) => div().id(`rv-cm-${k}`).px(10).py(5).rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
-      .text_color(danger ? t.ansi1 : t.foreground).on_click(() => { run(`pr-review.${items[k][2] ?? `cmenu:${k}|${key}`}`); closeOverlay(overlay); }).child(label)));
+    .when(Boolean(title), (e) => e.child(div().px(10).pt(6).pb(4).text_size(TYPE.small).whitespace_normal().text_color(t.muted).child(title)))
+    .children(items.map(([label, danger, cmd, why], k) => div().id(`rv-cm-${k}`).px(10).py(5).rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
+      .text_color(danger ? t.ansi1 : t.foreground).on_click(() => { run(`pr-review.${cmd ?? `cmenu:${k}|${key}`}`); closeOverlay(overlay); })
+      .child(div().truncate().child(label))
+      .when(Boolean(why), (e) => e.child(div().text_size(TYPE.small).line_height(1.4).whitespace_normal().text_color(t.muted).child(why)))));
 }
 
 // The title bar of the floating agent terminal (props {part: "agentbar", title}): drag it, close it.
@@ -477,6 +489,9 @@ const ago = (iso) => { const m = Math.round((Date.now() - Date.parse(iso)) / 600
 
 export const ReviewMode = {
   initReview(cx) {
+    // A marker from before a reload (or a spawn that threw) says a checkout runs when none does; makeWorktree could
+    // never start this job again. A copy starts clean.
+    this.wtIn = null; this.wtAt = null; this.wtRetried = null;
     this.tab = "files"; this.cur = 0; this.focusHunk = null; this.fsel = null; this.sug = null;
     this.ai = null; this.aiBusy = false; this.aiError = null; this.aiModel = null; this.diaBusy = null; this.diaError = null;
     this.prog = { visited: new Set(), checked: {}, handled: {}, seen: new Set() };
@@ -487,7 +502,7 @@ export const ReviewMode = {
     this.pageScrolls = Object.fromEntries(PAGES.map(([k]) => [k, ScrollHandle.new()])); // the right pane's pages (page-part:<name>)
     this.order = "reading"; this.flowSel = null;
     this.page = "overview"; this.archMode = "diff"; this.fold = { summary: true, blockers: true, checks: false }; this.blastOpen = false;
-    this.ctx = null; this.since = null; this.sinceOn = false; this.lastReviewed = null; this.verifyBusy = false;
+    this.ctx = null; this.needCloneRoots = null; this.since = null; this.sinceOn = false; this.lastReviewed = null; this.verifyBusy = false;
     this.find = { list: [], runs: {}, status: {}, reports: {} };
     // Reviewer runs and the fixing agent's reports land in pr-data/findings: follow that folder.
     cx.spawn(async (cx) => {
@@ -515,7 +530,7 @@ export const ReviewMode = {
     this.ghPoll = pollAfter(null, true, Date.now()); // opening asks GitHub (onSource, refresh): the first tick is GH_MS later
     cx.timer.every(60000, (cx) => this.ghTick(cx)); // a time check; GitHub at most every GH_MS (ghTick)
     cx.timer.every(20000, (cx) => this.fixCostTick(cx)); // a running fix agent's cost so far, from its session log
-    cx.timer.every(10000, (cx) => { this.proofTick(cx); this.probeTick(cx); }); // Verify with an agent and the probes: their answer files, while one runs
+    cx.timer.every(10000, (cx) => { this.proofTick(cx); this.probeTick(cx); this.staleTick(cx); }); // Verify with an agent, the probes and the reviewers' liveness: their answer files and processes, while one runs
     for (const [st, k] of [[this.draft, "draft"], [this.summary, "summary"], [this.itemEdit, "item"], [this.sendText, "send"]]) {
       st.on("focus", (_e, cx) => { this.typing = k; cx.notify(); });
       st.on("blur", (_e, cx) => { if (this.typing === k) this.typing = false; cx.notify(); });
@@ -611,6 +626,7 @@ export const ReviewMode = {
     else if (name === "explore") startExplore(arg || null);
     else if (name === "explore-min") this.minimizeExplore(); // the Explore bar's "Minimize"
     else if (name === "explore-open") this.openExploration(arg, cx);
+    else if (name === "clone-folder") this.setCloneRoot(arg, cx); // clone-folder:<path>: the same as Choose folder… after its dialog (a script)
     else if (name === "trust-repo") { // the explored repo, or the folder when it has no github.com remote
       const key = this.ex?.repo ? "pr-review.trustedRepos" : "pr-review.trustedRoots", v = this.ex?.repo ?? this.ex?.root;
       if (v) setShared(key, [v, ...(shared(key) ?? []).filter((x) => x !== v)].slice(0, 200));
@@ -717,6 +733,7 @@ export const ReviewMode = {
   async onSource(cx) {
     const url = this.prSel?.url;
     if (!url || !this.patch) return;
+    this.resolveLogin(cx); // who you are on this host, before the first frame decides trust and whose words these are
     // Herdr stops a script slice after ~50 ms ("interrupted"): a big PR's hunks are made file by file, with a pause
     // (a timer, so a fresh slice) every 12 ms; the same ids and aliases as hunksOf over the whole patch.
     const patch = this.patch, hunks = [], fileHunks = new Map(), saved = this.resumeOf(url), keys = new Map();
@@ -770,8 +787,36 @@ export const ReviewMode = {
   trustedPr(pr = this.prSel) {
     if (!pr) return false;
     if (pr.space || !pr.source || pr.source === "mine") return true;
-    if (pr.author && pr.author === shared("gh.login")) return true;
+    if (pr.author && pr.author === this.hostLogin(pr)) return true;
     return (shared("pr-review.trusted") ?? []).includes(pr.url) || (shared("pr-review.trustedRepos") ?? []).includes(pr.repo);
+  },
+  // Who you are on a PR's host, kept in shared state as host.logins = {github, gitlab}; gh.login stays the GitHub one
+  // for the parts that read it. Null while unknown: a host that cannot be asked leaves its comments someone else's
+  // (the old behaviour), never yours.
+  hostLogin(pr = this.prSel) {
+    const host = hostOfLink(pr?.url);
+    return shared("host.logins")?.[host] ?? (host === GITHUB ? shared("gh.login") ?? null : null);
+  },
+  // Ask the PR's host once who you are: `gh api user` on GitHub, `glab api user` on GitLab (its `username` is the
+  // login). Asked when the review opens and again after a checkout; a host that cannot be asked keeps the null.
+  resolveLogin(cx) {
+    const host = hostOfLink(this.prSel?.url);
+    if (!host || shared("host.logins")?.[host] || (host === GITHUB && shared("gh.login"))) return;
+    this.loginIn ??= new Set();
+    if (this.loginIn.has(host)) return;
+    this.loginIn.add(host);
+    const argv = host === GITLAB ? ["glab", "api", "user"] : ["gh", "api", "user", "--jq", ".login"];
+    cx.spawn(async (cx) => {
+      const r = await exec(argv[0], argv.slice(1), { timeout: 20000 }).catch(() => null);
+      let login = "";
+      if (r?.code === 0) {
+        try { login = String(host === GITLAB ? JSON.parse(r.stdout).username ?? "" : r.stdout ?? "").trim(); } catch { login = ""; }
+      }
+      if (!login) return; // the host could not be asked: nothing claims your comments
+      setShared("host.logins", { ...(shared("host.logins") ?? {}), [host]: login });
+      if (host === GITHUB) setShared("gh.login", login);
+      this.applyTrust(); cx.notify();
+    });
   },
   // Like VS Code's Workspace Trust: asked once per PR (Restricted Mode stays until you trust it).
   trustAsked(pr = this.prSel) { return (shared("pr-review.trustAsked") ?? []).includes(pr?.url); },
@@ -806,9 +851,40 @@ export const ReviewMode = {
   // Herdr's folder for worktrees as its settings.json has it now (read when a checkout is made, as Herdr does).
   async wtDir() { return TH.worktreesDir(await readTextFile(`${appHome()}/settings.json`).catch(() => null), home()); },
 
+  // A note for a queued action: written, and a frame asked for, only when the copy does not say this already. A guard
+  // runs again at every poll, and setting the same text again redrew the copy for nothing (the flashing pane).
+  noteOnce(text, cx) {
+    if (this.note === text) return false;
+    this.note = text; cx.notify(); return true;
+  },
+
+  // "Choose folder…" beside "Clone to …": where this repository's clone goes from now on. It only remembers the
+  // folder and asks worktree.py again without --clone, so the banner names the exact destination; the pill clones.
+  chooseCloneRoot(cx) {
+    cx.spawn(async (cx) => { const dir = await pickFolder({ prompt: "Folder for the repository clone" }); if (dir) this.setCloneRoot(dir, cx); });
+  },
+  // What the chooser does with the folder, and `pr-review.clone-folder:<path>` for a script (no dialog to drive).
+  // Kept for this repo alone, newest 50 repositories; the configured roots stay as fallbacks (cloneRootsFor).
+  setCloneRoot(dir, cx) {
+    const repo = this.prSel?.repo;
+    if (!repo || !dir) return cx.notify();
+    const rest = Object.entries(shared("review.cloneRoots") ?? {}).filter(([r]) => r !== repo);
+    setShared("review.cloneRoots", Object.fromEntries([[repo, dir], ...rest].slice(0, 50)));
+    this.makeWorktree(cx); // no --clone: need_clone is the folder the pill would clone into
+    cx.notify();
+  },
+
   makeWorktree(cx, clone = false) {
     const url = this.prSel.url, want = this.prSel.headSha ?? null, job = `${url}|${want}|${clone}`;
-    if (this.wtIn === job) return; // the same checkout is being made
+    if (this.wtIn === job) {
+      // The spawn that set this marker never cleared it (a reload during the checkout, or a throw before that line),
+      // so no completion will resume what waits. Past the watchdog it gets one fresh attempt, with its own note.
+      // A marker still inside the watchdog is a checkout in flight: its end resumes the queue, so only wait.
+      if (!checkoutAbandoned({ job, running: this.wtIn, at: this.wtAt, now: Date.now() }) || this.wtRetried === job) return;
+      this.wtRetried = job;
+      this.wtIn = null; this.wtAt = null;
+      this.noteOnce(`The earlier checkout of this ${hostOfLink(url) === "gitlab" ? "merge request" : "PR"} did not finish; trying again.`, cx);
+    }
     this.worktree = null;
     if (this.prSel.space && this.root) {
       this.worktree = { url, head: this.head, path: this.root, local: true }; putShared("review.worktree", this.worktree); this.applyTrust();
@@ -817,31 +893,59 @@ export const ReviewMode = {
     // A PR you didn't open may use the active space's checkout of its repo (cwd); your own PRs keep the dedicated clones.
     const local = this.prSel.source && this.root ? ["--local", this.root] : [];
     this.cloning = clone; this.checkout = { busy: true }; // shown at the top of the Analysis tab (stateHints)
-    this.wtIn = job;
+    this.wtIn = job; this.wtAt = Date.now();
     cx.spawn(async (cx) => {
-      const roots = C.cloneRoots(ctxDoc(), this.ctxId(), this.cfg?.cloneRoot ?? "~/code").flatMap((d) => ["--root", d.replace(/^~(?=\/|$)/, home())]);
+      // The parent a person picked for this repo goes first: a new clone lands there, and the configured roots stay
+      // as fallbacks for an existing clone. Read by repo, so another repo's choice never follows this PR.
+      const order = cloneRootsFor(this.prSel.repo, shared("review.cloneRoots") ?? {}, C.cloneRoots(ctxDoc(), this.ctxId(), this.cfg?.cloneRoot ?? "~/code"));
+      const roots = order.flatMap((d) => ["--root", d.replace(/^~(?=\/|$)/, home())]);
       const env = this.ctxEnv(this.ctxId()), argv = [...env, "python3", `${appHome()}/mods/pr-review/worktree.py`, url, ...roots, "--worktrees", await this.wtDir(), ...local, ...(clone ? ["--clone"] : [])];
       // The checkout from last time still at this head (its HEAD file says so): no fetch, no checkout. A new head
       // (checkHead) comes back here with another sha and runs worktree.py.
       const had = shared("review.worktree"), same = !clone && want && had?.url === url && had.head === want && !had.local && await worktreeAt(had.path, want);
       const r = same ? { code: 0, stdout: JSON.stringify({ head: want, path: had.path }) } : await exec(argv[0], argv.slice(1), { timeout: 600000 })
         .catch((e) => ({ code: 1, stderr: String(e) }));
-      if (this.wtIn === job) this.wtIn = null;
+      if (this.wtIn === job) { this.wtIn = null; this.wtAt = null; }
       this.cloning = false; this.checkout = null;
       if (this.prSel?.url !== url) return;
-      if (r.code === 3) { this.needClone = JSON.parse(r.stdout).need_clone; this.loadContext(cx); cx.notify(); return; }
+      if (r.code === 3) { const n = JSON.parse(r.stdout); this.needClone = n.need_clone; this.needCloneRoots = n.roots ?? []; this.loadContext(cx); cx.notify(); return; }
       this.needClone = null;
       if (r.code !== 0) { this.checkout = { error: r.stderr.trim().slice(0, 200) }; cx.notify(); return; }
       const w = JSON.parse(r.stdout);
       this.head ??= w.head;
       this.worktree = { url, head: w.head, path: w.path };
       putShared("review.worktree", this.worktree);
-      if (!shared("gh.login")) exec("gh", ["api", "user", "--jq", ".login"]).then((r) => { if (r.code === 0) { setShared("gh.login", r.stdout.trim()); this.applyTrust(); } }).catch(() => null);
+      this.resolveLogin(cx);
+      // The registry cleanup.py reads: only a clone worktree.py made in this run adds a repository, and only an entry
+      // that already names this clone (so the mod made it) is refreshed. A failed write never breaks the checkout.
+      this.rememberClone(w.clone ?? null, w.created === true).catch(() => null);
       this.applyTrust();
       if (this.pendingRun) { this.pendingRun = false; this.loadAi(cx, "run"); }
+      const queued = this.pendingReviewer; this.pendingReviewer = null;
+      if (queued) { // a reviewer clicked while the head moved: it starts now, or says why it cannot
+        if (headMoved(this.prSel?.headSha, this.worktree?.head)) this.note = "Could not start the review: the PR's new head was not checked out.";
+        else this.runReviewer(queued.kind, cx, null, queued.use);
+      }
       this.loadSince(cx); this.loadContext(cx); this.loadInfra(cx);
       cx.notify();
     });
+  },
+
+  // pr-data/clones.json: the clones this mod made, by repository, so cleanup.py can remove them once they are idle
+  // ({repo: {path, at, used}}, epoch seconds; newest 200 repositories). A clone found at a person's own checkout is
+  // not recorded (pr.js withClone), because only a clone the mod made may go. A stale write means another copy wrote
+  // first, so this one reads the file again; a write that still fails is dropped and the checkout goes on.
+  async rememberClone(path, created) {
+    const repo = this.prSel?.repo;
+    if (!repo) return;
+    const file = `${appHome()}/pr-data/clones.json`;
+    for (let k = 0; k < 2; k++) {
+      const before = await readTextFile(file).catch(() => null), doc = clonesDoc(before);
+      const next = withClone(doc, { repo, path, now: Date.now(), created });
+      if (next === doc) return;
+      try { await writeTextFile(file, `${JSON.stringify(next, null, 1)}\n`, before); return; }
+      catch { if (k) return; } // a file changed under the write: once more, from what is there now
+    }
   },
 
   // What changed since the head you last reviewed (worktree.py since: git in the checkout, no LLM). The Files tab
@@ -1001,6 +1105,13 @@ export const ReviewMode = {
     if (mode === "run") {
       if (this.aiBusy) return;
       if (!job.req.hunks.length) { this.aiError = "No diff"; return cx.notify(); }
+      // The checkout is at another head than the PR's (a push): check the new head out first, then run; a run must never
+      // read the old commits. makeWorktree starts it again (pendingRun) when the checkout is made.
+      if (headMoved(this.prSel.headSha, this.worktree?.head)) {
+        this.pendingRun = true;
+        this.noteOnce("The PR head moved: checking it out, then starting the analysis.", cx);
+        this.makeWorktree(cx); return;
+      }
       if (!this.worktree && !this.prSel.space) { this.pendingRun = true; return cx.notify(); } // the Analysis tab says it waits (stateHints)
       // Every hunk goes along: review.py inlines what fits and lets the model read the rest (no "too large" cut).
       const all = (hs) => hs.map(({ alias, id, path, lines }) => ({ alias, id, path, lines }));
@@ -1029,9 +1140,12 @@ export const ReviewMode = {
       if (this.prSel?.url !== url || model() !== m) return;
       const status = st ? JSON.parse(st) : null;
       this.ai = text || fallback ? this.mapSaved(JSON.parse(text ?? fallback), Boolean(text)) : null;
+      this.clearHeadNote(); // a new analysis may well be for the head now shown
       this.securityNow(cx); // the findings file may have been read before the analysis: its resilience block is derived on the analysis (withResilience)
       this.aiFile = text ? job.out : fallback ? job.latest : null;
-      if (status?.busy && status.pid && !(await this.livePids([status.pid])).has(String(status.pid))) {
+      // livePids: null when that probe could not run (or no run is busy): the run is left as it is, not called ended.
+      const live = status?.busy && status.pid ? await this.livePids([status.pid]) : null;
+      if (live && !live.has(String(status.pid))) {
         this.aiError = `The run ended without a result (its process is gone). Its output is in ${runLog(job.status)}.`;
         const before = await readTextFile(job.status).catch(() => null);
         await writeTextFile(job.status, JSON.stringify({ error: this.aiError }), before).catch(() => null);
@@ -1043,6 +1157,9 @@ export const ReviewMode = {
       this.publish(); cx.notify();
     });
   },
+
+  // The shown analysis was made for the head shown now (or none is shown): the note about the previous commits goes.
+  clearHeadNote() { if (this.headNote && (!this.ai || !headMoved(this.prSel?.headSha, this.ai.head))) this.headNote = null; },
 
   // Refresh diagrams (a click, never by itself): review.py redraws only the pictures of the shown analysis for today's
   // diff, with its layers as context (one cheaper call, "Review diagrams" in the ledger), and writes them into the
@@ -1090,18 +1207,66 @@ export const ReviewMode = {
   },
 
   // The processes still running among these: one shell probe, so a stale "busy" is known without a per-pid spawn.
+  // -> the live ones, an empty set when none of them is alive, or null when the call failed (a non-zero exit, no answer,
+  // a thrown call): then nothing is known, which is not "none alive", and every caller leaves its run as it is.
   async livePids(pids) {
     const list = [...new Set((pids ?? []).filter((x) => x !== null && x !== undefined).map(String))];
     if (!list.length) return new Set();
     const r = await exec("sh", ["-c", 'for p in "$@"; do kill -0 "$p" 2>/dev/null && echo "$p"; done', "sh", ...list]).catch(() => null);
-    return new Set(String(r?.stdout ?? "").split(/\s+/).filter(Boolean));
+    if (!r || (r.code ?? 0) !== 0) return null;
+    return new Set(String(r.stdout ?? "").split(/\s+/).filter(Boolean));
+  },
+
+  // One batched probe for every reviewer run that still says running: its recorded pid, all in one livePids call, and
+  // never a second call while the last answer is under PROBE_KEEP old or another probe is on its way. Called from a
+  // frame, it only starts the call; settleStale reads the answer on the next frame. A call that fails is kept too (with
+  // no answer), so it is retried after the memo rather than on every frame.
+  staleProbe(cx) {
+    const now = Date.now(), seen = this.staleSeen, pids = [...new Set(Object.values(this.find.runs ?? {})
+      .filter((r) => r?.state === "running" && r.pid != null && r.pid !== "").map((r) => String(r.pid)))];
+    if (!pids.length || this.staleBusy) return;
+    if (seen && now - seen.at < PROBE_KEEP && pids.every((p) => seen.asked.has(p))) return;
+    this.staleBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        this.staleSeen = { at: Date.now(), asked: new Set(pids), live: await this.livePids(pids) };
+        if (this.settleStale()) { putShared("review.reviewers", this.find.runs); cx.notify(); }
+      } finally { this.staleBusy = false; }
+    });
+  },
+
+  // A run that says running while nothing runs it becomes stale on screen (pr.js runIsStale): its process is gone, or it
+  // has no pid and started over ten minutes ago with no result. It is never written back to the findings file: a run that
+  // answers late still lands. Nothing is judged for a pid the last probe did not ask about, or when that probe failed
+  // (livePids answered null). -> true when a run changed state.
+  settleStale(now = Date.now()) {
+    const seen = this.staleSeen;
+    let changed = false;
+    for (const r of Object.values(this.find.runs ?? {})) {
+      const pid = r?.pid != null ? String(r.pid) : null, known = pid !== null && Boolean(seen?.live) && seen.asked.has(pid);
+      const st = runIsStale({ run: r, alive: known ? seen.live.has(pid) : undefined, now });
+      if (!st) continue;
+      Object.assign(r, { state: "stale", busy: false, stale: st, error: STALE[st] });
+      changed = true;
+    }
+    return changed;
+  },
+
+  // The same from the panel's 10 s tick: the ten-minute rule needs no probe, so a run with no pid can turn stale while
+  // nothing else asks, and a probe that was never started gets one.
+  staleTick(cx) {
+    this.staleProbe(cx);
+    if (this.settleStale()) { putShared("review.reviewers", this.find.runs); cx.notify(); }
   },
 
   pollAi(cx, job, url, m) {
     cx.timer.after(5000, (cx) => cx.spawn(async (cx) => {
       if (this.prSel?.url !== url || !this.aiBusy) return;
       const st = JSON.parse(await readTextFile(job.status).catch(() => null) ?? "null");
-      if (st?.busy && st.pid && !(await this.livePids([st.pid])).has(String(st.pid))) {
+      // null: the probe could not run (or no pid to ask about). A run that cannot be told apart from a live one is kept
+      // as it is and polled again, never called ended on a failed call.
+      const live = st?.busy && st.pid ? await this.livePids([st.pid]) : null;
+      if (live && !live.has(String(st.pid))) {
         // The process is gone: the run ended without a result. Say so instead of showing it as running for ever.
         const why = `The run ended without a result (its process is gone). Its output is in ${runLog(job.status)}.`;
         const before = await readTextFile(job.status).catch(() => null);
@@ -1113,7 +1278,7 @@ export const ReviewMode = {
       if (st.error) this.aiError = st.error;
       else {
         const text = await readTextFile(job.out).catch(() => null);
-        if (text && model() === m) { this.ai = this.mapSaved(JSON.parse(text), true); this.aiFile = job.out; this.goStep(0, cx, false); }
+        if (text && model() === m) { this.ai = this.mapSaved(JSON.parse(text), true); this.aiFile = job.out; this.goStep(0, cx, false); this.clearHeadNote(); }
       }
       this.securityNow(cx);
       this.publish(); cx.notify();
@@ -1330,12 +1495,8 @@ export const ReviewMode = {
     if (this.prSel?.url !== url) return;
     const d = doc ? JSON.parse(doc) : {};
     this.find = { ...this.find, list: withThreats(d.findings ?? [], d.security), runs: runsOf(d.runs), status: d.status ?? {}, reports: parseReports(rep), security: d.security ?? null, resilience: d.resilience ?? null, loaded: url };
-    const running = Object.values(this.find.runs).filter((r) => r.busy && r.pid);
-    const live = await this.livePids(running.map((r) => r.pid));
-    for (const r of Object.values(this.find.runs)) {
-      if (r.busy && r.pid && !live.has(String(r.pid))) { r.busy = false; r.state = "failed"; r.error = `Stopped without a result (its process is gone). Its output is in ${findDir()}/${hash(url)}.${Object.keys(this.find.runs).find((k) => this.find.runs[k] === r)}.log`; }
-      else if (r.busy && Date.now() - Date.parse(r.started) > 30 * 60000) { r.busy = false; r.state = "failed"; r.error = "Stopped without a result"; }
-    }
+    this.staleProbe(cx); // one batched probe for the runs that still say running; settleStale shows the ones that are gone
+    this.settleStale();
     putShared("review.reviewers", this.find.runs);
     this.securityNow(cx);
     cx.notify();
@@ -1374,6 +1535,13 @@ export const ReviewMode = {
     const pr = this.prSel, w = this.worktree;
     if (!reviewersNow().some(([k]) => k === kind) || !pr?.url) return;
     if (!w || w.local) { this.note = !w ? "Could not run: the PR head is not checked out yet" : "Could not run: reviewers need a PR (not a branch diff)"; return cx.notify(); }
+    // The checkout is at another head than the PR's (a push): check the new head out first, then start. A run must never
+    // read the old head; makeWorktree starts this reviewer again when the checkout is at the wanted head.
+    if (headMoved(pr.headSha, w.head)) {
+      this.pendingReviewer = { kind, use };
+      this.noteOnce("The PR head moved: checking it out, then starting the review.", cx);
+      this.makeWorktree(cx); return;
+    }
     // Codex on someone else's PR in Restricted Mode: asked once per PR (the note says what the run may do), the next click runs it.
     if (kind === "codex" && !this.trustedPr(pr) && this.codexAsked !== pr.url) { this.codexAsked = pr.url; this.note = TH.CODEX_ASK; return cx.notify(); }
     const req = { kind, url: pr.url, number: pr.number, context: this.ctxReq(), model: use ?? model(), codexModel: shared("review.codexModel") || null, worktree: w.path, base: pr.base ?? "main",
@@ -1504,7 +1672,7 @@ export const ReviewMode = {
       if (plan.kind === "new" && plan.where) {
         // Asked from the review, which shows no terminals: the tab starts in the background (focus: false), so the
         // space and tab shown before the review are still the ones shown after it. Its name says where to find it.
-        const name = tabName(origin?.repo ?? this.root, origin?.number ? `ask PR #${origin.number}` : "ask");
+        const name = tabName(origin?.repo ?? this.root, origin?.number ? `ask ${hostWord(origin.url)} #${origin.number}` : "ask");
         run("tab.new", { space: this.spaceFor(this.ctxId(), origin?.cwd, this.root), folder: plan.where, name, focus: false,
           argv: TH.tabArgs({ env: this.ctxEnv(this.ctxId()), model: model(), ask: true, trusted: this.trustedPr() }), task: text });
         this.note = `Started the agent tab "${name}" in the background with your question. The finding stays as it is.`;
@@ -1513,7 +1681,7 @@ export const ReviewMode = {
       await copyText(text);
       if (!agent) {
         // Resumed to paste the finding there: this tab takes the focus, so leaving the review lands on it.
-        if (plan.kind === "resume") run("tab.new", { space: this.spaceFor(this.ctxId(), origin.cwd), folder: origin.cwd, name: tabName(origin.repo, `PR #${origin.number}`),
+        if (plan.kind === "resume") run("tab.new", { space: this.spaceFor(this.ctxId(), origin.cwd), folder: origin.cwd, name: tabName(origin.repo, `${hostWord(origin.url)} #${origin.number}`),
           argv: [...this.ctxEnv(origin.sessionContext ?? this.ctxId()), "claude", "--resume", origin.session] });
         this.note = plan.kind === "resume" ? "Resumed the PR's session in a new tab; the finding is on the clipboard (⌘V)" : "No checkout to start an agent in: the finding is on the clipboard";
         return cx.notify();
@@ -2114,7 +2282,7 @@ export const ReviewMode = {
           const v = hostOfLink(url) === "gitlab"
             ? await exec("python3", [`${appHome()}/mods/pr-review/mrs.py`, "view", url], { timeout: 60000 })
             : await exec("gh", ["pr", "view", url, "--json", "headRefOid"], { timeout: 30000 });
-          if (v.code !== 0) throw new Error("PR head unknown");
+          if (v.code !== 0) throw new Error(`${hostWord(url)} head unknown`);
           this.head = JSON.parse(v.stdout).headRefOid;
         }
         const head = this.head, w = this.worktree;
@@ -2274,7 +2442,7 @@ export const ReviewMode = {
     const th = this.threads().find((t) => t.id === this.replyTo), text = this.replyIn.value().trim();
     if (!th || !text) return;
     const replies = this.replies[th.id] ?? [], key = this.threadKey();
-    this.previewSend(cx, { what: "Reply", own: text, guard: TH.foreignComment(th, shared("gh.login")), prompt: TH.followupPrompt({ pr: this.pr, thread: th, replies, text, file: this.repliesFile(), lang: this.lang(), login: shared("gh.login") }),
+    this.previewSend(cx, { what: "Reply", own: text, guard: TH.foreignComment(th, this.hostLogin()), prompt: TH.followupPrompt({ pr: this.pr, thread: th, replies, text, file: this.repliesFile(), lang: this.lang(), login: this.hostLogin() }),
       onSent: (cx) => { this.updateThreads(cx, (d) => TH.addFollowup(d, key, th.id, text, replies.length)); this.replyIn.set_value(""); this.replyTo = null; } });
   },
   // A thread's buttons, left to right (clicks placed by x in onItem): Reply, the agent's last commit, GitHub, fold.
@@ -2320,8 +2488,8 @@ export const ReviewMode = {
     const comments = this.commentsById(ids), said = (c) => `${c.by ? `@${c.by} on ${hostName(this.prSel?.url)} · ` : ""}${c.file} ${uiLine(c)}: ${c.text}`;
     // foreign: one of them is a GitHub comment by someone else (threads.js foreignComment): its fix never runs
     // unattended and never in the PR's own session, whatever the PR's trust (previewFix, startSubFix, mainOffered).
-    return { comments, items: comments.map((c) => ({ kind: "comment", id: c.id })), labels: comments.map(said), foreign: TH.hasForeign(comments, shared("gh.login")),
-      prompt: (sub, lang = this.lang()) => TH.fixCommentsPrompt({ pr: this.pr, comments, file: this.repliesFile(), lang, login: shared("gh.login"), ...sub }),
+    return { comments, items: comments.map((c) => ({ kind: "comment", id: c.id })), labels: comments.map(said), foreign: TH.hasForeign(comments, this.hostLogin()),
+      prompt: (sub, lang = this.lang()) => TH.fixCommentsPrompt({ pr: this.pr, comments, file: this.repliesFile(), lang, login: this.hostLogin(), ...sub }),
       sent: (cx, how) => {
         const key = this.threadKey(), pending = TH.withIds(this.comments).filter((c) => ids.includes(c.id)), had = new Set(this.threads().map((t) => t.id));
         if (pending.length) { this.comments = TH.withIds(this.comments).filter((c) => !ids.includes(c.id)); this.persist(cx); }
@@ -3227,7 +3395,7 @@ export const ReviewMode = {
           : div().id(`rv-bar-stack-${p.number}`).tooltip(`Open #${p.number}${p.title ? ` ${p.title}` : ""} in its own review`).text_color(t.accent).cursor_pointer().hover((s) => s.underline())
             .on_mouse_down("left", stop).on_click(() => run(`pr-review.stack:${p.url}`)).child(`#${p.number}`)]))))
       .when(Boolean(pr), (e) => e.child(div().id("rv-bar-repo").tooltip("Repository and PR number").flex_none().text_size(TYPE.small).text_color(t.muted).child(`${shownName(shared("names.hidden") === true, "repo", pr.repo ?? "")}#${pr.number ?? ""}`)) // Hide names (names.js)
-        .child(badge(t, `PR ${pr.state ?? "?"}`, t[{ open: "ansi2", draft: "dim", merged: "ansi5", closed: "ansi1" }[pr.state]] ?? t.dim).id("rv-bar-state").tooltip("The PR's state on GitHub"))
+        .child(badge(t, `${hostWord(pr.url)} ${pr.state ?? "?"}`, t[{ open: "ansi2", draft: "dim", merged: "ansi5", closed: "ansi1" }[pr.state]] ?? t.dim).id("rv-bar-state").tooltip(hostOfLink(pr.url) === "gitlab" ? "The merge request's state on GitLab" : "The PR's state on GitHub"))
         .when(C.tagged(ctxDoc()), (e) => e.child(badge(t, C.labelOf(ctxDoc(), prCtx(pr)), C.colorOf(ctxDoc(), prCtx(pr), t)).id("rv-bar-ctx").tooltip("The context this PR belongs to"))))
       .when(selected > 0, (e) => e.child(div().id("rv-bar-fixsel").tooltip("Fix everything selected, comments and findings, with one agent; a preview first. A sub-agent works on its own branch and never pushes").flex_none().px(14).h(32).flex().items_center().rounded(7).bg(t.accent).text_color(t.accent_foreground)
         .text_size(TYPE.body).font_semibold().cursor_pointer().on_mouse_down("left", stop).on_click(() => run("pr-review.fix")).child(`✦ Fix selected (${selected})`)))
@@ -3522,8 +3690,9 @@ export const ReviewMode = {
   // A part of the verdict (the Overview's line, the bar's excerpt): the security and the resilience part carry their
   // page's sign in place of the bare ⛨ or ↯, and the security part its severity's color.
   verdictSign(t, p, text) {
-    const b = SIGN_PAGE[p.key] ? this.pageBadges()[SIGN_PAGE[p.key]] : null;
-    return b ? h_flex().gap(4).items_center().child(signEl(div, t, b, PAGE_GLYPH[p.key])).child(div().when(p.key === "security", (e) => e.text_color(t[b.color] ?? t.ansi1)).child(String(text).replace(/^[⛨↯] /, ""))) : div().child(text);
+    // Only a key that SIGN_PAGE carries has a page's sign: a name from Object's prototype ("constructor") is not one.
+    const page = Object.prototype.hasOwnProperty.call(SIGN_PAGE, p.key) ? SIGN_PAGE[p.key] : null, b = page ? this.pageBadges()[page] : null;
+    return b ? h_flex().gap(4).items_center().child(signEl(div, t, b, PAGE_GLYPH[page])).child(div().when(p.key === "security", (e) => e.text_color(t[b.color] ?? t.ansi1)).child(String(text).replace(/^[⛨↯] /, ""))) : div().child(text);
   },
 
   // The Analysis tab's label: its layers, and "⛨ n" while security findings are unresolved (the one security signal
@@ -3584,6 +3753,8 @@ export const ReviewMode = {
           if (this.page === "overview" && !a.stale) return e;
           return e.child(div().id("rv-ai-age").tooltip(last.trim() || "The analysis shown").text_size(TYPE.small).text_color(a.stale ? t.ansi3 : t.muted).whitespace_normal()
             .child(a.stale ? `${a.text}: ${canInc ? "re-analyze, or analyze only the new changes." : "re-analyze for the current state."}` : a.text)); })
+        // A push came in while this analysis was shown: one muted line says it is from the previous commits (nothing runs by itself).
+        .when(Boolean(this.headNote), (e) => e.child(div().id("rv-head-note").text_size(TYPE.small).text_color(t.muted).whitespace_normal().child(this.headNote)))
         .when(Boolean(ai?.scope?.skimmed), (e) => e.child(div().text_size(TYPE.small).text_color(t.muted).whitespace_normal().child(scopeLine(ai.scope)))) // only when something was not read in detail
         .when(Boolean(ai?.cut.length) && !ai?.scope, (e) => e.child(div().text_size(TYPE.small).text_color(t.ansi3).whitespace_normal().child(`${ai.cut.length} hunks were too large for ${modelLabel(ai.model) ?? ai.model} and are not analyzed (an older analysis: re-analyze to read them).`)))
         .child(h_flex().flex_wrap().gap(6).items_center().text_size(TYPE.small)
@@ -3650,17 +3821,27 @@ export const ReviewMode = {
   // wide enough, else one under the other: on the left the decision (asksPane: Security, the criteria, what is not in
   // the task, the other findings), on the right the understanding (doesPane: what the PR does, new parts, repo rules,
   // related PRs). It returns its parts by name ([[name, element]]: top, main) for pageView.
-  overviewPage(t) {
-    const pr = this.prSel ?? {}, ai = this.ai, fc = this.counts(), list = this.taskNow(), verdict = this.verdictNow(), rows = this.mergeRows(), ctx = this.ctx;
-    const dot = () => div().flex_none().text_color(t.dim).child("·");
-    const go = { security: [(_e, cx) => { this.page = "blast"; cx.notify(); }, "Unresolved security causes: click for the Security page"],
+  // Where a click on each part of the Overview's verdict goes: the key verdictParts emits (pr.js VERDICT_KEYS, and the
+  // Resilience run's own part added by verdictNow) → [click handler or null, tooltip]. A key with no entry here draws
+  // with no click and no tooltip, never a failed frame; test_smoke checks that every key has one.
+  verdictGo() {
+    return { security: [(_e, cx) => { this.page = "blast"; cx.notify(); }, "Unresolved security causes: click for the Security page"],
       criteria: [(_e, cx) => { (this.askOpen ??= new Set()).add("crit"); cx.notify(); }, "How many of the task's criteria this PR meets: click to show them"],
       findings: [(_e, cx) => { this.tab = "findings"; cx.notify(); }, "Unresolved findings: click for the Findings tab"],
       checks: [(_e, cx) => this.pagePart("checks", cx), "Repo rules or CI checks that failed: click for the list"],
       verify: [(_e, cx) => { this.tab = "findings"; cx.notify(); }, "Fixes sent before the last push, not verified on the new head: click for the Findings tab"],
       resilience: [(_e, cx) => { this.tab = "steps"; this.page = "res"; cx.notify(); }, `Ways a failure spreads that block the merge: ${[...new Set((this.resNow()?.paths ?? []).filter((p) => p.blocker).map((p) => p.blocker.reason ?? p.blocker.why))].join("; ")}. Click for the Resilience page`] };
-    const part = (p) => div().id(`rv-vd-${p.key}`).tooltip(go[p.key][1]).text_color(p.tone === "security" ? t.ansi1 : t.foreground)
-      .when(Boolean(go[p.key][0]), (e) => e.cursor_pointer().hover((s) => s.underline()).on_click(go[p.key][0])).child(this.verdictSign(t, p, p.text));
+  },
+
+  overviewPage(t) {
+    const pr = this.prSel ?? {}, ai = this.ai, fc = this.counts(), list = this.taskNow(), verdict = this.verdictNow(), rows = this.mergeRows(), ctx = this.ctx;
+    const dot = () => div().flex_none().text_color(t.dim).child("·");
+    const go = this.verdictGo();
+    const part = (p) => {
+      const g = go[p.key];
+      return div().id(`rv-vd-${p.key}`).tooltip(g?.[1] ?? "").text_color(p.tone === "security" ? t.ansi1 : t.foreground)
+        .when(Boolean(g?.[0]), (e) => e.cursor_pointer().hover((s) => s.underline()).on_click(g[0])).child(this.verdictSign(t, p, p.text));
+    };
     // The stack: the base this PR builds on, and the PRs that build on this one (related.py stacked_above).
     const action = verdictAction(rows), above = ctx?.stacked_above ?? [];
     // The window's top bar says the PR's state and, once it knows the stack, "Stack: #1 → #2": this line only says
@@ -4852,10 +5033,10 @@ export const ReviewMode = {
   // The data: this.ai.resilience (op-analysis' withResilience), else the findings file's raw block.
   // An unclear blocker takes the word of its probe on the base (views.js resByProbe), here, so every count agrees.
   resNow() { const res = this.ai?.resilience ?? this.find?.resilience ?? null; return res?.paths && typeof this.probesNow === "function" ? { ...res, paths: resByProbe(res.paths, this.probesNow()) } : res; },
-  // The run in a few words, for the Overview: not run, running, failed, or its paths and blockers.
+  // The run in a few words, for the Overview: not run, running, stale, failed, or its paths and blockers.
   resLine() {
     const res = this.resNow(), r = this.find.runs?.resilience, n = (res?.paths ?? []).length, b = (res?.paths ?? []).filter((p) => p.blocker).length;
-    return res ? `${n} ${n === 1 ? "path" : "paths"}${b ? `, ${b} ${b === 1 ? "blocker" : "blockers"}` : ", all limited"}` : r?.state === "running" ? "running" : r?.state === "failed" ? "failed" : "not run";
+    return res ? `${n} ${n === 1 ? "path" : "paths"}${b ? `, ${b} ${b === 1 ? "blocker" : "blockers"}` : ", all limited"}` : r?.state === "running" ? "running" : r?.state === "stale" ? "stale, no result" : r?.state === "failed" ? "failed" : "not run";
   },
   resPage(t) {
     const res = this.resNow(), run = this.find.runs?.resilience, a = this.ai?.arch ?? null, title = (text) => div().text_size(TYPE.title).font_semibold().child(text);
@@ -5480,7 +5661,7 @@ export const ReviewMode = {
     const ran = { analysis: Boolean(this.ai), ...Object.fromEntries(Object.keys(ALL_REVIEWERS).map((k) => [k, runs[k]?.state === "done"])) };
     return [...new Set(["analysis", ...reviewersNow().map(([k]) => k), ...all.flatMap((x) => x.sources.map((y) => y.reviewer))])].map((k) => {
       const n = all.filter((x) => x.sources.some((y) => y.reviewer === k)).length;
-      return { k, n, text: runs[k]?.state === "running" ? `${name(k)}: running` : n ? `${name(k)} ${n}` : runs[k]?.state === "failed" ? `${name(k)}: failed` : ran[k] ? `${name(k)}: no findings` : `${name(k)}: not run` };
+      return { k, n, text: runs[k]?.state === "running" ? `${name(k)}: running` : n ? `${name(k)} ${n}` : runs[k]?.state === "stale" ? `${name(k)}: stale` : runs[k]?.state === "failed" ? `${name(k)}: failed` : ran[k] ? `${name(k)}: no findings` : `${name(k)}: not run` };
     }).filter((x) => x.k !== "ai" || x.n);
   },
   // The Findings tab: every finding once, one line each, in sections by state (pr.js findingStatus): the unresolved
@@ -5569,7 +5750,7 @@ export const ReviewMode = {
         // The sources are counts, not switches: a line of text (framed chips read as a second filter beside the bar's
         // "In the diff:"). What the tab can change is the order, and that looks like the Layers / By focus switch.
         .child(h_flex().flex_wrap().gap(6).items_center().text_size(TYPE.small).line_height(1.5).child(div().flex_none().text_color(t.muted).child("By source:"))
-          .children(sources.flatMap((x, k) => [k > 0 && div().flex_none().text_color(t.dim).child("·"), div().id(`rv-fsrcn-${x.k}`).tooltip(x.n ? `Findings ${name(x.k)} is a source of` : runs[x.k]?.state === "failed" ? `${name(x.k)} failed: ${runs[x.k].error ?? "no result"}` : ran[x.k] ? `${name(x.k)} ran and found nothing` : `${name(x.k)} has not run on this PR`)
+          .children(sources.flatMap((x, k) => [k > 0 && div().flex_none().text_color(t.dim).child("·"), div().id(`rv-fsrcn-${x.k}`).tooltip(x.n ? `Findings ${name(x.k)} is a source of` : runs[x.k]?.state === "failed" ? `${name(x.k)} failed: ${runs[x.k].error ?? "no result"}` : runs[x.k]?.state === "stale" ? `${name(x.k)} ended without a result: ${runs[x.k].error ?? "no result"}` : ran[x.k] ? `${name(x.k)} ran and found nothing` : `${name(x.k)} has not run on this PR`)
             .flex_none().text_color(x.n ? t.foreground : t.muted).child(x.text)].filter(Boolean))))
         .when(efforts, (e) => e.child(h_flex().gap(8).items_center().text_size(TYPE.small).child(div().flex_none().text_color(t.muted).child("Sort by"))
           .child(h_flex().id("rv-fsort").gap(2).p(2).rounded(7).border_1().border_color(t.border).children([[false, "Severity", "The usual order: by severity, then by file and line"], [true, "Quickest fix", "The findings with the quickest fixes first; each row then says quick, moderate or heavy, as the analysis sees the fix"]].map(([k, label, tip]) =>
@@ -6027,6 +6208,7 @@ export const ReviewMode = {
     if (this.prSel) this.loadModels(cx);
     this.impactTick(cx); // the Impact section (impact-view.js): only on the Architecture page
     this.schemaTick(cx); // "Schema changes" (schema-view.js): the same
+    this.staleProbe(cx); // the reviewers' pids in one shell call, at most once every few seconds: a run that is gone reads stale
     // The diff column's width: card heights wrap to it. on_size_change reports the window in logical px; the column and
     // its rows are laid out in px scaled by the person's zoom (as in settleTop).
     if (this.winW) this.listW = this.winW / (settings().zoom || 1) - this.leftW() - SPLIT - (this.drawerSqueezes() ? 380 : 0);
@@ -6114,7 +6296,8 @@ export const ReviewMode = {
           .when(Boolean(this.worktree?.path) && !this.trustedPr() && !this.trustAsked(), (e) => e.child(this.trustPrompt(t)))
           .when(Boolean(this.needClone), (e) => e.child(h_flex().flex_none().px(14).py(8).gap(10).items_center().bg(t.ansi3 + "1c").border_b(1).border_color(t.border).text_size(TYPE.small)
             .child(div().flex_1().min_w(0).whitespace_normal().child(`No local clone of ${target.repo ?? "this repo"}: reviewers, whole files, definitions and the AI analysis need one. The diff works without.`))
-            .child(pill("rv-clone", t, this.cloning ? "Cloning…" : `Clone to ${this.needClone.replace(home(), "~")}`, (_e, cx) => { if (!this.cloning) { this.makeWorktree(cx, true); cx.notify(); } }, false, t.foreground).tooltip("Clone the repository once, so the PR head can be checked out for reviewers and go-to-definition"))))
+            .child(pill("rv-clone", t, this.cloning ? "Cloning…" : `Clone to ${this.needClone.replace(home(), "~")}`, (_e, cx) => { if (!this.cloning) { this.makeWorktree(cx, true); cx.notify(); } }, false, t.foreground).tooltip(`Clone the repository once, so the PR head can be checked out for reviewers and go-to-definition. No clone was found in ${(this.needCloneRoots ?? []).map((d) => d.replace(home(), "~")).join(", ") || "the configured folders"}; cloneRoot in pr-review.config.json may take a list, and Choose folder… picks another parent for this repository.`))
+            .child(pill("rv-clone-pick", t, "Choose folder…", (_e, cx) => this.chooseCloneRoot(cx)).tooltip(`Pick the folder where ${target.repo ?? "this repository"} is cloned. The review remembers it for this repository. The folders in pr-review.config.json stay as fallbacks.`))))
 
           .when(listShown, (e) => e.child(div().id(`${listId}-wrap`).flex_1().min_h(0).relative().when(held, (x) => x.opacity(0)).on_size_change((size) => { this.listH = size.height; })
 
@@ -6613,7 +6796,7 @@ export const ReviewMode = {
       if (fresh) this.gh = gh;
       await this.loadThreads(cx);
       if (sha && !known) this.heads.set(pr.url, { at: Date.now(), sha });
-      if (sha && sha !== this.prSel.headSha) { this.prSel = { ...this.prSel, headSha: sha }; this.refresh(cx, true); }
+      if (sha && sha !== this.prSel.headSha) this.applyHead(sha, cx); // the checkout moves too (main.js applyHead)
       if (fresh || force) cx.notify();
     });
     if (force) cx.notify();

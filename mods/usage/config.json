@@ -1,0 +1,17 @@
+{
+  "categories": {
+    "Feature work": "Building or changing something for a ticket, an issue or a pull request",
+    "Bug fixing": "Finding and fixing a bug or a failing test",
+    "Research": "Reading docs, learning something new, trying an idea out",
+    "Review": "Reviewing code or a pull request",
+    "Tooling and ops": "Your own setup and tools, infrastructure, CI and operations"
+  },
+  "aliases": {
+    "feat": "Feature work", "feature": "Feature work", "ticket": "Feature work",
+    "fix": "Bug fixing", "bug": "Bug fixing",
+    "research": "Research", "learn": "Research", "spike": "Research",
+    "review": "Review", "pr": "Review",
+    "tooling": "Tooling and ops", "ops": "Tooling and ops", "infra": "Tooling and ops", "ci": "Tooling and ops"
+  },
+  "categorizer": { "enabled": false, "model": "haiku", "budget": 0.2 }
+}
