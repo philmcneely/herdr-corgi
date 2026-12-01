@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/brand/corgi-logo-256.png" width="120" alt="Corgi" /></p>
+
 <p align="center"><img src="docs/screenshots/hero.webp" width="100%" alt="Corgi: PR review's architecture map in front of two chat bubbles from agents that wait for an answer" /></p>
 
 Corgi is the set of mods I use to work with coding agents in [Herdr](https://herdr.dev), a desktop app for
