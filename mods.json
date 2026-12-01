@@ -40,6 +40,16 @@
       "repo": "https://github.com/saefty/herdr-corgi.git",
       "path": "mods/corgi",
       "default": true
+    },
+    "accounts": {
+      "repo": "https://github.com/saefty/herdr-corgi-accounts.git",
+      "path": "mods/accounts",
+      "default": false
+    },
+    "usage": {
+      "repo": "https://github.com/saefty/herdr-corgi-usage.git",
+      "path": "mods/usage",
+      "default": false
     }
   }
 }

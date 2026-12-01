@@ -48,6 +48,10 @@ Each mod works on its own. Install all of them or only the ones you want.
   this machine, and a repo's history as a drawn tree.
 - **[Time tracker](https://github.com/saefty/herdr-corgi-timetrack)**: a chip that counts today's work time while you
   or your agents work, and writes each day to an Excel workbook.
+- **[Usage](https://github.com/saefty/herdr-corgi-usage)**: what your Claude Code sessions used, in tokens and dollars,
+  by day, project and kind of work.
+- **[Accounts](https://github.com/saefty/herdr-corgi-accounts)**: All · Blue · Red chips that pick which account's
+  spaces and agents Herdr shows, and tell the other mods which space belongs to which account.
 
 ## Limits
 
