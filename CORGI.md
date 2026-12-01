@@ -64,11 +64,11 @@ everything in it (and clones missing dev checkouts). Add `--keys=merge` to merge
 ```sh
 corgi dev goto ~/src/herdr-corgi-goto   # the checkout is the mod's source; adds a pre-push leak check
 corgi save goto "feat: fuzzy titles"    # copies the live folder into the checkout and commits
-corgi release goto minor                # checks, changelog from commits, bump, tag; asks before pushing
+corgi release goto minor                # checks, changelog, bump; asks, then PR, merge, tag [--yes] [--dry-run]
 ```
 
 ```sh
-corgi bundle                            # copies each released mod into mods/<mod>/ for the herdr.dev layout
+corgi bundle                            # copies each released mod into mods/<mod>/, then PR and merge [--yes] [--no-pr]
 ```
 
 `bundle` takes each mod in `mods.json` (not corgi itself) at its latest `vX.Y.Z` tag, or the default branch with a
@@ -83,6 +83,18 @@ re-bundle.
 and anything listed in the mod folder's `.corgi-private`. `release` runs the repo's `.github/scripts/check.py`,
 `herdr-app check` on the live folder and the private leak scan (`corgi.leaks` in the Herdr config folder, one
 regex per line).
+
+`main` takes no direct pushes, so `release` and `bundle` go through a pull request. Both fetch first and refuse
+when the checkout isn't on `main` or its `main` has commits that `origin/main` lacks; a `main` that is only behind is
+fast-forwarded. `release` commits `CHANGELOG.md` and `corgi.json` as `chore(release): vX.Y.Z` on
+`release/<mod>-vX.Y.Z` and asks; then it pushes the branch, opens a PR titled `chore(release): <mod> X.Y.Z` with
+the changelog section as its body, waits for the PR's checks (`gh pr checks --watch`, 30 minutes at most), merges
+it with a merge commit (`gh pr merge --merge --delete-branch`, so commit authors stay), tags that merge commit
+`vX.Y.Z` (annotated), pushes only the tag, which starts the release workflow, and fast-forwards `main`. `bundle`
+into a checkout with an origin does the same from `bundle/<date>` with the title `feat(bundle): <mod> X.Y.Z, …`,
+without a tag; with nothing changed it opens no PR. `--yes` skips the question, `--dry-run` prints the steps as
+commands. When a step fails, corgi stops, forces nothing, and prints the remaining steps as commands, with the PR's
+URL once there is one.
 
 ## Files
 
